@@ -7,6 +7,12 @@ rem The output EXE lands in dist\QRCodeLabelTool.exe.
 set "ROOT=%~dp0.."
 cd /d "%ROOT%"
 set "ICON=%ROOT%\\build\\icons\\tag-label.ico"
+set "HTML1=%ROOT%\\index_v1.0.html"
+set "HTML2=%ROOT%\\index_v2.0.html"
+set "HTML3=%ROOT%\\index_v3.0.html"
+set "HTML4=%ROOT%\\双击运行直接使用.html"
+set "TPL=%ROOT%\\app\\templates\\index.html"
+set "ENTRY=%ROOT%\\run.py"
 
 python -m PyInstaller ^
   --noconfirm ^
@@ -18,12 +24,12 @@ python -m PyInstaller ^
   --distpath dist ^
   --workpath build\pyinstaller ^
   --specpath build ^
-  --add-data "index_v1.0.html;." ^
-  --add-data "index_v2.0.html;." ^
-  --add-data "index_v3.0.html;." ^
-  --add-data "双击运行直接使用.html;." ^
-  --add-data "app\\templates\\index.html;app\\templates" ^
-  run.py
+  --add-data "%HTML1%;." ^
+  --add-data "%HTML2%;." ^
+  --add-data "%HTML3%;." ^
+  --add-data "%HTML4%;." ^
+  --add-data "%TPL%;app\\templates" ^
+  "%ENTRY%"
 
 if errorlevel 1 (
   echo Build failed.

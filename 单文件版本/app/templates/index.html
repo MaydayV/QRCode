@@ -11,10 +11,10 @@
       --bg: #f5f7f9;
       --panel: #ffffff;
       --panel-soft: #f9fbff;
-      --accent: #2d9a4a;          /* 绿色 */
-      --accent-strong: #188038;   /* 深绿 */
-      --accent-soft: rgba(45, 154, 74, 0.1);
-      --highlight: #f59e0b;       /* 橙色 */
+      --accent: #3370ff;          /* 飞书蓝 */
+      --accent-strong: #1f4de3;   /* 深蓝 */
+      --accent-soft: rgba(51, 112, 255, 0.12);
+      --highlight: #5b8cff;
       --border-subtle: #d8dee4;
       --text-main: #1f2933;
       --text-muted: #6b7280;
@@ -32,7 +32,7 @@
       align-items: stretch;
       justify-content: center;
       padding: 28px 16px 32px;
-      background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 50%, #e8f0f5 100%);
+      background: linear-gradient(180deg, #ffffff 0%, #f3f7ff 56%, #eaf1ff 100%);
       color: var(--text-main);
     }
 
@@ -77,29 +77,78 @@
       background: var(--accent-soft);
     }
 
-    .subtitle {
-      font-size: 0.9rem;
-      color: var(--text-muted);
-      margin: 0 0 10px;
+    .intro-panel {
+      margin-bottom: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid #d6e3ff;
+      background: linear-gradient(145deg, #f8fbff 0%, #eef4ff 100%);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .intro-lead {
+      margin: 0;
+      font-size: 0.84rem;
+      color: #334155;
+      line-height: 1.4;
+    }
+
+    .intro-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(220px, 1fr));
+      gap: 8px;
+    }
+
+    .intro-item {
+      border-radius: 10px;
+      border: 1px solid #d6e3ff;
+      background: #ffffff;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .intro-item strong {
+      font-size: 0.78rem;
+      color: #1e3a8a;
+    }
+
+    .intro-item span {
+      font-size: 0.77rem;
+      color: #475569;
+      line-height: 1.35;
     }
 
     .tips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 12px;
-      font-size: 0.8rem;
-      color: var(--text-muted);
+      display: grid;
+      grid-template-columns: repeat(4, minmax(160px, 1fr));
+      gap: 7px;
+      margin: 0 0 12px;
     }
 
     .tip-pill {
-      padding: 4px 11px;
-      border-radius: 999px;
-      background: #eef2f7;
-      border: 1px dashed var(--border-subtle);
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: #f7faff;
+      border: 1px solid #d8e5ff;
       display: inline-flex;
       align-items: center;
-      gap: 4px;
+      gap: 7px;
+      font-size: 0.8rem;
+      color: #4b5563;
+      line-height: 1.25;
+    }
+
+    .tip-pill::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: #6a9bff;
+      flex: 0 0 auto;
     }
 
     .tip-pill code {
@@ -116,6 +165,42 @@
       flex-direction: column;
       gap: 12px;
       margin-bottom: 6px;
+    }
+
+    .mode-tabs {
+      display: inline-flex;
+      gap: 8px;
+      margin-bottom: 8px;
+      padding: 4px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: #f3f6fa;
+      width: fit-content;
+    }
+
+    .mode-tab {
+      border: 1px solid transparent;
+      background: #edf4ff;
+      color: #6280bc;
+      border-radius: 999px;
+      padding: 7px 16px;
+      font-size: 0.84rem;
+      font-weight: 650;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .mode-tab:hover {
+      color: #3370ff;
+      background: #e4efff;
+      border-color: #cfe0ff;
+    }
+
+    .mode-tab.active {
+      color: #ffffff;
+      background: #3370ff;
+      border-color: rgba(51, 112, 255, 0.7);
+      box-shadow: 0 5px 12px rgba(51, 112, 255, 0.28);
     }
 
     #inputs {
@@ -184,7 +269,7 @@
 
     textarea:focus {
       border-color: var(--accent);
-      box-shadow: 0 0 0 1px rgba(45, 154, 74, 0.5), 0 0 0 6px rgba(45, 154, 74, 0.14);
+      box-shadow: 0 0 0 1px rgba(51, 112, 255, 0.48), 0 0 0 6px rgba(51, 112, 255, 0.14);
       background: #ffffff;
     }
 
@@ -230,12 +315,15 @@
       padding: 0 9px;
       outline: none;
       transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+      position: relative;
+      z-index: 2;
     }
 
     .compliance-select:focus {
       border-color: var(--accent);
-      box-shadow: 0 0 0 1px rgba(45, 154, 74, 0.4);
+      box-shadow: 0 0 0 1px rgba(51, 112, 255, 0.4);
       background: #ffffff;
+      z-index: 3;
     }
 
     .form-footer {
@@ -291,8 +379,12 @@
 
     .vd-inline input:focus {
       border-color: var(--accent);
-      box-shadow: 0 0 0 1px rgba(45, 154, 74, 0.35);
+      box-shadow: 0 0 0 1px rgba(51, 112, 255, 0.35);
       background: #ffffff;
+    }
+
+    .hidden {
+      display: none !important;
     }
 
     @media (max-width: 1120px) {
@@ -313,39 +405,39 @@
       color: var(--text-muted);
     }
 
-    button:not(.btn-soft) {
+    .btn-primary {
       border-radius: 999px;
       border: none;
       padding: 9px 20px;
       font-size: 0.92rem;
       cursor: pointer;
-      background: linear-gradient(135deg, var(--accent) 0%, #49c26b 60%, #f3a847 100%);
-      color: #0b1b15;
+      background: linear-gradient(135deg, #6f9eff 0%, #3370ff 64%, #3370ff 100%);
+      color: #ffffff;
       font-weight: 650;
       letter-spacing: 0.04em;
       text-transform: uppercase;
       box-shadow:
-        0 10px 22px rgba(73, 194, 107, 0.28),
-        0 0 0 1px rgba(45, 154, 74, 0.45);
+        0 10px 22px rgba(51, 112, 255, 0.24),
+        0 0 0 1px rgba(51, 112, 255, 0.36);
       display: inline-flex;
       align-items: center;
       gap: 8px;
       transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease;
     }
 
-    button:not(.btn-soft):hover {
+    .btn-primary:hover {
       transform: translateY(-1px);
       filter: brightness(1.02);
       box-shadow:
-        0 14px 28px rgba(73, 194, 107, 0.32),
-        0 0 0 1px rgba(243, 168, 71, 0.65);
+        0 14px 28px rgba(51, 112, 255, 0.30),
+        0 0 0 1px rgba(51, 112, 255, 0.50);
     }
 
-    button:not(.btn-soft):active {
+    .btn-primary:active {
       transform: translateY(0);
       box-shadow:
-        0 10px 18px rgba(73, 194, 107, 0.28),
-        0 0 0 1px rgba(45, 154, 74, 0.65);
+        0 10px 18px rgba(51, 112, 255, 0.24),
+        0 0 0 1px rgba(51, 112, 255, 0.58);
     }
 
     .btn-soft {
@@ -354,7 +446,7 @@
       padding: 9px 18px;
       font-size: 0.92rem;
       cursor: pointer;
-      background: linear-gradient(135deg, #ffffff 0%, #eef7ef 100%);
+      background: linear-gradient(135deg, #ffffff 0%, #edf4ff 100%);
       color: var(--accent-strong);
       font-weight: 650;
       letter-spacing: 0.03em;
@@ -362,13 +454,13 @@
       align-items: center;
       gap: 8px;
       transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s ease, opacity 0.12s ease;
-      box-shadow: 0 8px 18px rgba(45, 154, 74, 0.12);
+      box-shadow: 0 8px 18px rgba(51, 112, 255, 0.12);
     }
 
     .btn-soft:hover:not(:disabled) {
       transform: translateY(-1px);
       filter: brightness(1.01);
-      box-shadow: 0 12px 24px rgba(45, 154, 74, 0.16);
+      box-shadow: 0 12px 24px rgba(51, 112, 255, 0.18);
     }
 
     .btn-soft:disabled {
@@ -379,14 +471,14 @@
     }
 
     .btn-danger-soft {
-      color: #9a3412;
-      background: linear-gradient(135deg, #fff8f2 0%, #ffefe6 100%);
-      border-color: #f1c7b2;
-      box-shadow: 0 8px 18px rgba(217, 119, 6, 0.12);
+      color: #b54747;
+      background: linear-gradient(135deg, #fff8f8 0%, #ffecec 100%);
+      border-color: #f3c7c7;
+      box-shadow: 0 8px 18px rgba(181, 71, 71, 0.16);
     }
 
     .btn-danger-soft:hover:not(:disabled) {
-      box-shadow: 0 12px 22px rgba(217, 119, 6, 0.16);
+      box-shadow: 0 12px 22px rgba(181, 71, 71, 0.24);
     }
 
     button span.icon {
@@ -436,8 +528,15 @@
       border: 1px solid var(--border-subtle);
       font-size: 0.75rem;
       color: var(--accent-strong);
-      background: #ecf7f0;
+      background: #edf4ff;
       letter-spacing: 0.02em;
+    }
+
+    .results-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
     }
 
     .results {
@@ -481,6 +580,10 @@
       position: relative;
       cursor: pointer;
       transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
     }
 
     .card-pill::after {
@@ -522,6 +625,10 @@
         0 0 0 1px rgba(0, 0, 0, 0.04);
     }
 
+    .card img.landscape-label {
+      max-width: 860px;
+    }
+
     .footer {
       margin-top: auto;
       padding-top: 8px;
@@ -536,6 +643,26 @@
     .copyright {
       white-space: nowrap;
     }
+
+    @media (max-width: 900px) {
+      .intro-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .tips {
+        grid-template-columns: repeat(2, minmax(180px, 1fr));
+      }
+
+      .results-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+
+      .results-actions {
+        justify-content: flex-start;
+      }
+    }
   </style>
 </head>
 <body>
@@ -546,7 +673,21 @@
         <span class="badge">MATERIAL INBOUND BOX LABEL TOOL</span>
       </h1>
     </header>
-    <p class="subtitle">按照行序用 <code>||</code> 自动拼接生成物料箱单标签，同时自动生成整张标签图。</p>
+    <section class="intro-panel" aria-label="软件说明">
+      <p class="intro-lead">
+        先选择标签类型（BOX ID / P2），再按列逐行输入并保持行数一致，点击“生成标签”即可预览与导出。
+      </p>
+      <div class="intro-grid">
+        <div class="intro-item">
+          <strong>功能亮点</strong>
+          <span>双模板切换、条码/二维码自动生成、批次级 RoHS/MSD 控制，批量导出高清 PNG 便于打印。</span>
+        </div>
+        <div class="intro-item">
+          <strong>数据安全</strong>
+          <span>离线运行，不联网；所有数据仅在本机处理，减少企业物料信息外泄风险。</span>
+        </div>
+      </div>
+    </section>
 
     <div class="tips">
       <span class="tip-pill">每个输入框 <strong>一行一条序列号</strong></span>
@@ -554,25 +695,25 @@
       <span class="tip-pill">行数必须一致，例如：3 行 + 3 行 + 3 行</span>
       <span class="tip-pill">拼接格式：<code>123||456||789</code></span>
     </div>
+    <div class="mode-tabs" id="modeTabs">
+      <button type="button" class="mode-tab active" data-mode="box">BOX ID label</button>
+      <button type="button" class="mode-tab" data-mode="p2">P2 label</button>
+    </div>
 
     <form id="codeForm">
       <div id="inputs"></div>
       <div class="form-footer">
         <p class="hint">填完后点击按钮，一次性生成所有行的物料箱单标签。</p>
         <div class="form-actions">
-          <label class="vd-inline" for="vdInput">
+          <label id="vdWrapper" class="vd-inline" for="vdInput">
             <strong>VD Code</strong>
             <input id="vdInput" type="text" placeholder="Vendor code" autocomplete="off">
           </label>
-          <button type="button" id="exportZipBtn" class="btn-soft" disabled>
-            <span class="icon">🗜️</span>
-            一键导出 ZIP
-          </button>
           <button type="button" id="shutdownAppBtn" class="btn-soft btn-danger-soft">
-            <span class="icon">⏻</span>
+            <span class="icon">⚠️</span>
             退出程序
           </button>
-          <button type="submit">
+          <button type="submit" class="btn-primary">
             <span class="icon">📄</span>
             生成标签
           </button>
@@ -586,6 +727,12 @@
         <div class="results-title">
           输出结果
           <span class="results-title-badge">拼接文本 + 整张标签图</span>
+        </div>
+        <div class="results-actions">
+          <button type="button" id="exportZipBtn" class="btn-soft" disabled>
+            <span class="icon">🗜️</span>
+            一键导出 ZIP
+          </button>
         </div>
       </div>
       <section id="results" class="results"></section>
@@ -604,68 +751,71 @@
   </template>
 
   <script>
-    const MAX_FIELDS = 7;
+    const MODE_BOX = 'box';
+    const MODE_P2 = 'p2';
     const inputsWrapper = document.getElementById('inputs');
     const inputTpl = document.getElementById('inputTemplate');
+    const modeTabs = document.getElementById('modeTabs');
     const form = document.getElementById('codeForm');
     const message = document.getElementById('message');
     const results = document.getElementById('results');
     const exportZipBtn = document.getElementById('exportZipBtn');
     const shutdownAppBtn = document.getElementById('shutdownAppBtn');
+    const vdWrapper = document.getElementById('vdWrapper');
     const vdInput = document.getElementById('vdInput');
     const VD_STORAGE_KEY = 'vd-code';
     const HEARTBEAT_INTERVAL_MS = 15000;
     const clientId = createClientId();
     let heartbeatTimerId = null;
     let latestGeneratedLabels = [];
+    let activeMode = MODE_BOX;
 
-    const labelHints = [
-      'BOX ID',
-      'P/N',
-      'QTY',
-      'MPN (QVL)',
-      'Maker',
-      '4L',
-      'MITAC P/N description'
-    ];
-
-    for (let i = 0; i < MAX_FIELDS; i += 1) {
-      const clone = inputTpl.content.cloneNode(true);
-      const labelEl = clone.querySelector('strong');
-      const textareaEl = clone.querySelector('textarea');
-      const isFourLField = labelHints[i] === '4L';
-
-      labelEl.dataset.baseLabel = labelHints[i] || `输入 ${i + 1}`;
-      labelEl.textContent = labelEl.dataset.baseLabel;
-      if (labelHints[i] === 'MITAC P/N description') {
-        textareaEl.placeholder = 'P/N description（可选：中英文规格型号）';
-      } else {
-        textareaEl.placeholder = labelHints[i] || '每行一条序列号';
+    const modeDefs = {
+      [MODE_BOX]: {
+        name: 'BOX ID',
+        showVD: true,
+        fields: [
+          { key: 'box', label: 'BOX ID', placeholder: 'BOX ID', required: true },
+          { key: 'pn', label: 'P/N', placeholder: 'P/N', required: true },
+          { key: 'qty', label: 'QTY', placeholder: 'QTY', required: true },
+          { key: 'mpn', label: 'MPN (QVL)', placeholder: 'MPN (QVL)', required: true },
+          { key: 'maker', label: 'Maker', placeholder: 'Maker', required: false },
+          { key: 'coo', label: '4L', placeholder: '4L', required: false, upperCase: true },
+          {
+            key: 'desc',
+            label: 'MITAC P/N description',
+            placeholder: 'P/N description（可选：中英文规格型号）',
+            required: false
+          }
+        ],
+        compliance: 'msd-rohs'
+      },
+      [MODE_P2]: {
+        name: 'P2',
+        showVD: false,
+        fields: [
+          { key: 's', label: 'P2', placeholder: 'P2（输入主体，不含 S 前缀）', required: true, upperCase: true },
+          { key: 'p', label: 'Mitac PN', placeholder: 'Mitac PN', required: true },
+          { key: 'qty', label: 'QTY', placeholder: 'QTY（编码自动使用 Q 前缀）', required: true },
+          { key: 'mpn', label: 'MPN (QVL)', placeholder: 'MPN (QVL)', required: true },
+          { key: 'date', label: 'DATE', placeholder: 'DATE（固定 4 位数字）', required: true },
+          { key: 'lot', label: 'Lot No.', placeholder: 'Lot No.', required: true, upperCase: true },
+          { key: 'maker', label: 'Manufacturer', placeholder: 'Manufacturer', required: true },
+          { key: 'coo', label: '4L', placeholder: '4L（输入主体，不含 4L 前缀）', required: true, upperCase: true },
+          { key: 'ref', label: 'REF', placeholder: 'REF（输入主体，不含 R 前缀）', required: true, upperCase: true }
+        ],
+        compliance: 'rohs-only'
       }
+    };
 
-      textareaEl.addEventListener('input', () => {
-        const rawLines = textareaEl.value.split(/\r?\n/);
-        const nonEmptyCount = rawLines.filter(line => line.trim().length).length;
-        if (nonEmptyCount > 0) {
-          labelEl.textContent = `${labelEl.dataset.baseLabel}（${nonEmptyCount} 行）`;
-        } else {
-          labelEl.textContent = labelEl.dataset.baseLabel;
-        }
-      });
+    const modeState = {
+      [MODE_BOX]: { fields: [], compliance: { msd: '', rohs: '' } },
+      [MODE_P2]: { fields: [], compliance: { rohs: '' } }
+    };
 
-      if (isFourLField) {
-        textareaEl.addEventListener('input', () => {
-          const { selectionStart, selectionEnd } = textareaEl;
-          textareaEl.value = textareaEl.value.toUpperCase();
-          textareaEl.setSelectionRange(selectionStart, selectionEnd);
-        });
-      }
-
-      textareaEl.classList.add('data-textarea');
-      inputsWrapper.appendChild(clone);
-    }
-
-    appendComplianceCard();
+    initializeModeState();
+    setupModeTabs();
+    renderMode(MODE_BOX);
 
     // 初始化 VD 输入：读取本地存储并自动保存更新
     const savedVD = localStorage.getItem(VD_STORAGE_KEY);
@@ -765,6 +915,9 @@
       latestGeneratedLabels = [];
       exportZipBtn.disabled = true;
 
+      saveActiveModeState();
+
+      const modeDef = modeDefs[activeMode];
       const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
       textareas.forEach(area => {
         area.classList.remove('input-invalid');
@@ -775,38 +928,39 @@
         area.value.split(/\r?\n/).map(line => line.trim()).filter(line => line.length)
       );
 
-      const [boxCol = [], pnCol = [], qtyCol = [], mpnCol = [], makerCol = [], fourLCol = [], descCol = []] = dataColumns;
-      const [boxArea, pnArea, qtyArea, mpnArea, makerArea, fourLArea, descArea] = textareas;
-
-      if (boxCol.length === 0) {
-        showError('请至少填写 BOX ID。');
-        boxArea?.classList.add('input-invalid');
-        boxArea?.parentElement?.classList.add('input-invalid');
+      const firstRequiredIndex = modeDef.fields.findIndex(field => field.required);
+      const firstRequiredColumn = dataColumns[firstRequiredIndex] || [];
+      const firstRequiredArea = textareas[firstRequiredIndex];
+      if (firstRequiredColumn.length === 0) {
+        showError(`请至少填写 ${modeDef.fields[firstRequiredIndex].label}。`);
+        firstRequiredArea?.classList.add('input-invalid');
+        firstRequiredArea?.parentElement?.classList.add('input-invalid');
         return;
       }
 
-      const rowCount = boxCol.length;
-      const requiredCols = [
-        { col: pnCol, name: 'P/N', area: pnArea },
-        { col: qtyCol, name: 'QTY', area: qtyArea },
-        { col: mpnCol, name: 'MPN', area: mpnArea }
-      ];
+      const rowCount = firstRequiredColumn.length;
+      const requiredCols = [];
+      const optionalCols = [];
+      modeDef.fields.forEach((field, index) => {
+        if (index === firstRequiredIndex) return;
+        const item = {
+          col: dataColumns[index] || [],
+          name: field.label,
+          area: textareas[index]
+        };
+        if (field.required) requiredCols.push(item);
+        else optionalCols.push(item);
+      });
       const invalidRequired = requiredCols.filter(item => item.col.length !== rowCount);
-
-      const optionalCols = [
-        { col: makerCol, name: 'Maker', area: makerArea },
-        { col: fourLCol, name: '4L', area: fourLArea },
-        { col: descCol, name: 'MITAC P/N description', area: descArea }
-      ];
       const invalidOptional = optionalCols.filter(item => item.col.length !== 0 && item.col.length !== rowCount);
 
       if (invalidRequired.length || invalidOptional.length) {
         const msgs = [];
         if (invalidRequired.length) {
-          msgs.push(`必填列行数需与 BOX ID 一致：${invalidRequired.map(i => i.name).join('、')}`);
+          msgs.push(`必填列行数需与 ${modeDef.fields[firstRequiredIndex].label} 一致：${invalidRequired.map(i => i.name).join('、')}`);
         }
         if (invalidOptional.length) {
-          msgs.push(`可选列若填写需与 BOX ID 行数一致：${invalidOptional.map(i => i.name).join('、')}`);
+          msgs.push(`可选列若填写需与 ${modeDef.fields[firstRequiredIndex].label} 行数一致：${invalidOptional.map(i => i.name).join('、')}`);
         }
         [...invalidRequired, ...invalidOptional].forEach(item => {
           item.area?.classList.add('input-invalid');
@@ -816,10 +970,28 @@
         return;
       }
 
-      const compliance = getComplianceSelection();
+      if (activeMode === MODE_P2) {
+        const dateIndex = modeDef.fields.findIndex(field => field.key === 'date');
+        const dateColumn = dataColumns[dateIndex] || [];
+        const invalidDate = dateColumn.some(value => !/^\d{4}$/.test(stripCodePrefix(value, '9D')));
+        if (invalidDate) {
+          const dateArea = textareas[dateIndex];
+          dateArea?.classList.add('input-invalid');
+          dateArea?.parentElement?.classList.add('input-invalid');
+          showError('DATE 必须为固定 4 位数字（例如 1504）。');
+          return;
+        }
+      }
+
+      const compliance = getComplianceSelection(activeMode);
+      modeState[activeMode].compliance = compliance;
 
       try {
-        await renderLabelImage(dataColumns, compliance);
+        if (activeMode === MODE_P2) {
+          await renderP2LabelImage(dataColumns, compliance);
+        } else {
+          await renderBoxLabelImage(dataColumns, compliance);
+        }
         exportZipBtn.disabled = latestGeneratedLabels.length === 0;
       } catch (err) {
         console.error(err);
@@ -829,12 +1001,92 @@
       }
     });
 
+    function initializeModeState() {
+      Object.entries(modeDefs).forEach(([mode, def]) => {
+        modeState[mode].fields = def.fields.map(() => '');
+      });
+    }
+
+    function setupModeTabs() {
+      const tabs = Array.from(modeTabs.querySelectorAll('.mode-tab'));
+      tabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+          const mode = tab.dataset.mode;
+          if (!mode || mode === activeMode || !modeDefs[mode]) return;
+          renderMode(mode);
+        });
+      });
+    }
+
+    function renderMode(mode) {
+      saveActiveModeState();
+      activeMode = mode;
+
+      const tabs = Array.from(modeTabs.querySelectorAll('.mode-tab'));
+      tabs.forEach(tab => {
+        tab.classList.toggle('active', tab.dataset.mode === mode);
+      });
+
+      const modeDef = modeDefs[mode];
+      vdWrapper.classList.toggle('hidden', !modeDef.showVD);
+
+      inputsWrapper.innerHTML = '';
+      modeDef.fields.forEach((field, index) => {
+        const clone = inputTpl.content.cloneNode(true);
+        const labelEl = clone.querySelector('strong');
+        const textareaEl = clone.querySelector('textarea');
+        const currentValue = modeState[mode].fields[index] || '';
+
+        labelEl.dataset.baseLabel = field.label;
+        labelEl.textContent = field.label;
+        textareaEl.placeholder = field.placeholder || field.label;
+        textareaEl.value = currentValue;
+
+        textareaEl.addEventListener('input', () => {
+          if (field.upperCase) {
+            const { selectionStart, selectionEnd } = textareaEl;
+            textareaEl.value = textareaEl.value.toUpperCase();
+            textareaEl.setSelectionRange(selectionStart, selectionEnd);
+          }
+
+          const rawLines = textareaEl.value.split(/\r?\n/);
+          const nonEmptyCount = rawLines.filter(line => line.trim().length).length;
+          if (nonEmptyCount > 0) {
+            labelEl.textContent = `${field.label}（${nonEmptyCount} 行）`;
+          } else {
+            labelEl.textContent = field.label;
+          }
+
+          modeState[mode].fields[index] = textareaEl.value;
+        });
+
+        textareaEl.classList.add('data-textarea');
+        inputsWrapper.appendChild(clone);
+
+        textareaEl.dispatchEvent(new Event('input'));
+      });
+
+      appendComplianceCard(mode, modeState[mode].compliance);
+      message.hidden = true;
+      message.textContent = '';
+      results.innerHTML = '';
+      latestGeneratedLabels = [];
+      exportZipBtn.disabled = true;
+    }
+
+    function saveActiveModeState() {
+      const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
+      if (!modeDefs[activeMode]) return;
+      modeState[activeMode].fields = modeDefs[activeMode].fields.map((_, index) => textareas[index]?.value || '');
+      modeState[activeMode].compliance = getComplianceSelection(activeMode);
+    }
+
     function showError(text) {
       message.textContent = text;
       message.hidden = false;
     }
 
-    async function renderLabelImage(columns, compliance = { msd: '', rohs: '' }) {
+    async function renderBoxLabelImage(columns, compliance = { msd: '', rohs: '' }) {
       const [boxCol = [], pnCol = [], qtyCol = [], mpnCol = [], makerCol = [], fourLCol = [], descCol = []] = columns;
       const rowCount = boxCol.length;
       const msdValue = (compliance?.msd || '').trim();
@@ -1069,47 +1321,295 @@
         const dataUrl = canvas.toDataURL('image/png');
         const filename = `${pnRaw || `label-${i + 1}`}.png`;
         const pillText = [boxCode, pnCode, qtyCode, mpnCode, fourLCode || 'N/A', makerName].join('||');
-        latestGeneratedLabels.push({
-          filename,
-          image: dataUrl,
-          pill: pillText
-        });
-        const imgEl = document.createElement('img');
-        imgEl.src = dataUrl;
-        imgEl.alt = `标签预览 ${i + 1}`;
-
-        const card = document.createElement('div');
-        card.className = 'card';
-
-        const title = document.createElement('div');
-        title.className = 'card-title';
-        title.textContent = `第 ${i + 1} 条`;
-
-        const pill = document.createElement('div');
-        pill.className = 'card-pill';
-        pill.textContent = pillText;
-        pill.dataset.hint = '点击复制组合编码';
-        pill.addEventListener('click', () => {
-          copyToClipboard(pill.textContent)
-            .then(() => {
-              pill.classList.add('copy-success');
-              pill.dataset.hint = '已复制';
-              setTimeout(() => {
-                pill.classList.remove('copy-success');
-                pill.dataset.hint = '点击复制组合编码';
-              }, 1400);
-            })
-            .catch(() => {
-              pill.dataset.hint = '复制失败，请手动复制';
-              setTimeout(() => {
-                pill.dataset.hint = '点击复制组合编码';
-              }, 1600);
-            });
-        });
-
-        card.append(title, pill, imgEl);
-        results.appendChild(card);
+        appendResultCard(i, dataUrl, filename, pillText);
       }
+    }
+
+    async function renderP2LabelImage(columns, compliance = { rohs: '' }) {
+      const [sCol = [], pCol = [], qtyCol = [], mpnCol = [], dateCol = [], lotCol = [], makerCol = [], cooCol = [], refCol = []] = columns;
+      const rowCount = sCol.length;
+      const rohsDisplay = mapRohsLabel(compliance?.rohs || '');
+
+      results.innerHTML = '';
+      latestGeneratedLabels = [];
+
+      // P2 标签使用横向画布
+      const VIEW_W = 278.11;
+      const VIEW_H = 198.0;
+      const W = 3200;
+      const H = 2300;
+      const MARGIN = 130;
+      const INNER_W = W - MARGIN * 2;
+      const INNER_H = H - MARGIN * 2;
+      const SCALE_X = INNER_W / VIEW_W;
+      const SCALE_Y = INNER_H / VIEW_H;
+      const pxX = v => Math.round(v * SCALE_X);
+      const pxY = v => Math.round(v * SCALE_Y);
+      const pxW = w => Math.round(w * SCALE_X);
+      const pxH = h => Math.round(h * SCALE_Y);
+
+      const fontSizes = {
+        normal: 8.5 * SCALE_Y,
+        small: 7.8 * SCALE_Y,
+        rohs: 12.8 * SCALE_Y
+      };
+
+      const fonts = {
+        normal: `${fontSizes.normal}px Arial, sans-serif`,
+        small: `${fontSizes.small}px Arial, sans-serif`,
+        rohs: `700 ${fontSizes.rohs}px "Arial Black", Arial, sans-serif`
+      };
+
+      const rules = [
+        { y: 41.5, h: 0.72, widthFactor: 0.5 },
+        { y: 76.8, h: 0.72, widthFactor: 0.5 },
+        { y: 112.1, h: 0.72 },
+        { y: 147.4, h: 0.72 }
+      ];
+
+      const layout = {
+        sText: { x: 3.8, y: 16.2 },
+        pText: { x: 3.8, y: 51.5 },
+        mpnText: { x: 3.8, y: 86.8 },
+        dateText: { x: 3.8, y: 122.1 },
+        lotText: { x: 106.4, y: 122.1 },
+        qtyText: { x: 3.8, y: 157.4 },
+        makerText: { x: 104.0, y: 157.4 },
+        cooText: { x: 104.0, y: 170.9 },
+        refText: { x: 104.0, y: 184.4 },
+        barcodeS: { x: 4.2, y: 19.3, w: 152.0, h: 20.6 },
+        barcodeP: { x: 4.2, y: 54.6, w: 152.0, h: 20.6 },
+        barcodeMpn: { x: 4.2, y: 89.9, w: 152.0, h: 20.6 },
+        barcodeDate: { x: 4.2, y: 125.2, w: 70.0, h: 20.6 },
+        barcodeLot: { x: 106.4, y: 125.2, w: 92.0, h: 20.6 },
+        barcodeQty: { x: 4.2, y: 160.5, w: 70.0, h: 20.6 },
+        qr: { x: 201.5, y: 8.5, size: 72.5 },
+        rohs: { rightX: 275.4, y: 167.2 }
+      };
+
+      for (let i = 0; i < rowCount; i += 1) {
+        const sBase = stripCodePrefix((sCol[i] || '').trim().toUpperCase(), 'S');
+        const pBase = stripCodePrefix((pCol[i] || '').trim(), 'P');
+        const qtyBase = stripCodePrefix((qtyCol[i] || '').trim(), 'Q');
+        const mpnBase = stripCodePrefix((mpnCol[i] || '').trim(), '1P');
+        const dateBase = stripCodePrefix((dateCol[i] || '').trim(), '9D');
+        const lotBase = stripCodePrefix((lotCol[i] || '').trim().toUpperCase(), '1T');
+        const makerBase = (makerCol[i] || '').trim();
+        const cooBase = stripCodePrefix((cooCol[i] || '').trim().toUpperCase(), '4L');
+        const refBase = stripCodePrefix((refCol[i] || '').trim().toUpperCase(), 'R');
+
+        if (!sBase || !pBase || !qtyBase || !mpnBase || !dateBase || !lotBase || !makerBase || !cooBase || !refBase) {
+          showError(`第 ${i + 1} 行缺少必填项（P2 / Mitac PN / QTY / MPN / DATE / Lot / Manufacturer / 4L / REF）。`);
+          return;
+        }
+
+        const sCode = `S${sBase}`;
+        const pCode = `P${pBase}`;
+        const mpnCode = `1P${mpnBase}`;
+        const dateCode = `9D${dateBase}`;
+        const lotCode = `1T${lotBase}`;
+        const qtyCode = `Q${qtyBase}`;
+        const cooCode = `4L${cooBase}`;
+        const refCode = `R${refBase}`;
+        const makerQrPayload = `M${makerBase.toUpperCase().replace(/\s+/g, '')}`;
+        const qrPayloadParts = [sCode, pCode, mpnCode, dateCode, lotCode, qtyCode, makerQrPayload, cooCode, refCode];
+        const qrText = qrPayloadParts.join('||');
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = W;
+        canvas.height = H;
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, W, H);
+
+        const inner = document.createElement('canvas');
+        inner.width = INNER_W;
+        inner.height = INNER_H;
+        const ictx = inner.getContext('2d');
+        ictx.fillStyle = '#fff';
+        ictx.fillRect(0, 0, INNER_W, INNER_H);
+
+        ictx.fillStyle = '#6a6666';
+        const qrCut = {
+          x: layout.qr.x - 1.8,
+          y: layout.qr.y - 1.8,
+          w: layout.qr.size + 3.6,
+          h: layout.qr.size + 3.6
+        };
+        rules.forEach(rule => {
+          const lineY = pxY(rule.y);
+          const lineH = Math.max(1, pxH(rule.h));
+          const lineMid = rule.y + rule.h / 2;
+          const cutsQr = lineMid >= qrCut.y && lineMid <= (qrCut.y + qrCut.h);
+          if (cutsQr) {
+            // Avoid visual artifacts near the QR area: only draw left segment.
+            const leftWidth = rule.widthFactor ? qrCut.x * rule.widthFactor : qrCut.x;
+            ictx.fillRect(pxX(0), lineY, Math.max(0, pxW(leftWidth)), lineH);
+          } else {
+            const fullWidth = rule.widthFactor ? VIEW_W * rule.widthFactor : VIEW_W;
+            ictx.fillRect(pxX(0), lineY, pxW(fullWidth), lineH);
+          }
+        });
+
+        ictx.fillStyle = '#231815';
+        ictx.textBaseline = 'alphabetic';
+        ictx.textAlign = 'left';
+        ictx.font = fonts.normal;
+
+        const barcodeS = await makeBarcode(sCode, { scale: 5, height: 26 });
+        const barcodeP = await makeBarcode(pCode, { scale: 5, height: 26 });
+        const barcodeMpn = await makeBarcode(mpnCode, { scale: 5, height: 26 });
+        const barcodeDate = await makeBarcode(dateCode, { scale: 5, height: 26 });
+        const barcodeLot = await makeBarcode(lotCode, { scale: 5, height: 26 });
+        const barcodeQty = await makeBarcode(qtyCode, { scale: 5, height: 26 });
+
+        drawBarcodeNoStretch(
+          ictx,
+          barcodeS,
+          pxX(layout.barcodeS.x),
+          pxY(layout.barcodeS.y),
+          pxW(layout.barcodeS.w),
+          pxH(layout.barcodeS.h)
+        );
+        drawBarcodeNoStretch(
+          ictx,
+          barcodeP,
+          pxX(layout.barcodeP.x),
+          pxY(layout.barcodeP.y),
+          pxW(layout.barcodeP.w),
+          pxH(layout.barcodeP.h)
+        );
+        drawBarcodeNoStretch(
+          ictx,
+          barcodeMpn,
+          pxX(layout.barcodeMpn.x),
+          pxY(layout.barcodeMpn.y),
+          pxW(layout.barcodeMpn.w),
+          pxH(layout.barcodeMpn.h)
+        );
+        drawBarcodeNoStretch(
+          ictx,
+          barcodeDate,
+          pxX(layout.barcodeDate.x),
+          pxY(layout.barcodeDate.y),
+          pxW(layout.barcodeDate.w),
+          pxH(layout.barcodeDate.h)
+        );
+        drawBarcodeNoStretch(
+          ictx,
+          barcodeLot,
+          pxX(layout.barcodeLot.x),
+          pxY(layout.barcodeLot.y),
+          pxW(layout.barcodeLot.w),
+          pxH(layout.barcodeLot.h)
+        );
+        drawBarcodeNoStretch(
+          ictx,
+          barcodeQty,
+          pxX(layout.barcodeQty.x),
+          pxY(layout.barcodeQty.y),
+          pxW(layout.barcodeQty.w),
+          pxH(layout.barcodeQty.h)
+        );
+
+        const sLine = fitTextLine(ictx, `(S)P2 : ${sBase}`, pxW(186.0));
+        const pLine = fitTextLine(ictx, `(P)Mitac PN : ${pBase}`, pxW(186.0));
+        const mpnLine = fitTextLine(ictx, `(1P)MPN(QVL) : ${mpnBase}`, pxW(186.0));
+        const dateLine = fitTextLine(ictx, `(9D)DATE : ${dateBase}`, pxW(102.0));
+        const lotLine = fitTextLine(ictx, `(1T)Lot No. : ${lotBase}`, pxW(112.0));
+        const qtyLine = fitTextLine(ictx, `(Q)QTY : ${qtyBase}`, pxW(98.0));
+        ictx.fillText(sLine, pxX(layout.sText.x), pxY(layout.sText.y));
+        ictx.fillText(pLine, pxX(layout.pText.x), pxY(layout.pText.y));
+        ictx.fillText(mpnLine, pxX(layout.mpnText.x), pxY(layout.mpnText.y));
+        ictx.fillText(dateLine, pxX(layout.dateText.x), pxY(layout.dateText.y));
+        ictx.fillText(lotLine, pxX(layout.lotText.x), pxY(layout.lotText.y));
+        ictx.fillText(qtyLine, pxX(layout.qtyText.x), pxY(layout.qtyText.y));
+
+        ictx.font = fonts.small;
+        const makerLine = fitTextLine(ictx, `(M)Manufacturer : ${makerBase}`, pxW(132.0));
+        const cooLine = fitTextLine(ictx, `(4L)CoO : ${cooBase}`, pxW(132.0));
+        const refLine = fitTextLine(ictx, `(R)REF : ${refBase}`, pxW(160.0));
+        ictx.fillText(makerLine, pxX(layout.makerText.x), pxY(layout.makerText.y));
+        ictx.fillText(cooLine, pxX(layout.cooText.x), pxY(layout.cooText.y));
+        ictx.fillText(refLine, pxX(layout.refText.x), pxY(layout.refText.y));
+
+        if (rohsDisplay) {
+          ictx.fillStyle = '#231815';
+          ictx.font = fonts.rohs;
+          ictx.textAlign = 'right';
+          ictx.textBaseline = 'alphabetic';
+          ictx.fillText(rohsDisplay, pxX(layout.rohs.rightX), pxY(layout.rohs.y));
+          ictx.textAlign = 'left';
+          ictx.textBaseline = 'alphabetic';
+        }
+
+        const qrSizePx = Math.round(Math.min(pxW(layout.qr.size), pxH(layout.qr.size)));
+        const qrImg = await loadImage(`/api/qrcode?text=${encodeURIComponent(qrText)}&size=${qrSizePx}&border=0`);
+        ictx.drawImage(qrImg, pxX(layout.qr.x), pxY(layout.qr.y), qrSizePx, qrSizePx);
+
+        ctx.drawImage(inner, MARGIN, MARGIN);
+
+        const dataUrl = canvas.toDataURL('image/png');
+        const filename = `${sBase || `p2-${i + 1}`}.png`;
+        const pillText = qrPayloadParts.join('||');
+        appendResultCard(i, dataUrl, filename, pillText, true);
+      }
+    }
+
+    function appendResultCard(index, dataUrl, filename, pillText, isLandscape = false) {
+      latestGeneratedLabels.push({
+        filename,
+        image: dataUrl,
+        pill: pillText
+      });
+
+      const imgEl = document.createElement('img');
+      imgEl.src = dataUrl;
+      imgEl.alt = `标签预览 ${index + 1}`;
+      if (isLandscape) {
+        imgEl.classList.add('landscape-label');
+      }
+
+      const card = document.createElement('div');
+      card.className = 'card';
+
+      const title = document.createElement('div');
+      title.className = 'card-title';
+      title.textContent = `第 ${index + 1} 条`;
+
+      const pill = document.createElement('div');
+      pill.className = 'card-pill';
+      const shortText = shortenCodeDisplay(pillText);
+      pill.textContent = shortText;
+      pill.title = pillText;
+      pill.dataset.fullCode = pillText;
+      pill.dataset.hint = '点击复制组合编码';
+      pill.addEventListener('click', () => {
+        copyToClipboard(pill.dataset.fullCode || pillText)
+          .then(() => {
+            pill.classList.add('copy-success');
+            pill.dataset.hint = '已复制';
+            setTimeout(() => {
+              pill.classList.remove('copy-success');
+              pill.dataset.hint = '点击复制组合编码';
+            }, 1400);
+          })
+          .catch(() => {
+            pill.dataset.hint = '复制失败，请手动复制';
+            setTimeout(() => {
+              pill.dataset.hint = '点击复制组合编码';
+            }, 1600);
+          });
+      });
+
+      card.append(title, pill, imgEl);
+      results.appendChild(card);
+    }
+
+    function shortenCodeDisplay(text, maxLength = 15) {
+      if (!text) return '';
+      if (text.length <= maxLength) return text;
+      return `${text.slice(0, maxLength)}...`;
     }
 
     function deriveVD(boxRaw) {
@@ -1142,14 +1642,34 @@
       heartbeatTimerId = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
     }
 
-    function appendComplianceCard() {
+    function appendComplianceCard(mode, complianceState = {}) {
       const card = document.createElement('div');
       card.className = 'compliance-card';
+      const defaultRohs = complianceState.rohs || '';
+      if (mode === MODE_P2) {
+        card.innerHTML = `
+          <div class="compliance-title">RoHS 等级（批次统一）</div>
+          <div class="compliance-row">
+            <span class="compliance-caption">RoHS</span>
+            <select id="rohsLevelSelectP2" class="compliance-select" name="rohsLevel" data-role="rohs">
+              <option value="">不显示</option>
+              <option value="rohs">RoHS</option>
+              <option value="non-rohs">Non-RoHS</option>
+              <option value="rohs-exempt">RoHS Exempt</option>
+            </select>
+          </div>
+        `;
+        inputsWrapper.appendChild(card);
+        card.querySelector('[data-role="rohs"]').value = defaultRohs;
+        return;
+      }
+
+      const defaultMsd = complianceState.msd || '';
       card.innerHTML = `
         <div class="compliance-title">MSD / RoHS 等级（批次统一）</div>
         <div class="compliance-row">
-          <label class="compliance-caption" for="msdLevelSelect">MSD</label>
-          <select id="msdLevelSelect" class="compliance-select" name="msdLevel">
+          <span class="compliance-caption">MSD</span>
+          <select id="msdLevelSelectBox" class="compliance-select" name="msdLevel" data-role="msd">
             <option value="">不显示</option>
             <option value="0">MSD:0</option>
             <option value="2">MSD:2</option>
@@ -1158,8 +1678,8 @@
           </select>
         </div>
         <div class="compliance-row">
-          <label class="compliance-caption" for="rohsLevelSelect">RoHS</label>
-          <select id="rohsLevelSelect" class="compliance-select" name="rohsLevel">
+          <span class="compliance-caption">RoHS</span>
+          <select id="rohsLevelSelectBox" class="compliance-select" name="rohsLevel" data-role="rohs">
             <option value="">不显示</option>
             <option value="rohs">RoHS</option>
             <option value="non-rohs">Non-RoHS</option>
@@ -1168,12 +1688,18 @@
         </div>
       `;
       inputsWrapper.appendChild(card);
+      card.querySelector('[data-role="msd"]').value = defaultMsd;
+      card.querySelector('[data-role="rohs"]').value = defaultRohs;
     }
 
-    function getComplianceSelection() {
+    function getComplianceSelection(mode) {
+      const rohs = form.querySelector('.compliance-card [data-role="rohs"]')?.value || '';
+      if (mode === MODE_P2) {
+        return { rohs };
+      }
       return {
-        msd: form.querySelector('#msdLevelSelect')?.value || '',
-        rohs: form.querySelector('#rohsLevelSelect')?.value || ''
+        msd: form.querySelector('.compliance-card [data-role="msd"]')?.value || '',
+        rohs
       };
     }
 
@@ -1184,12 +1710,33 @@
       return '';
     }
 
-    function makeBarcode(text) {
-      // use a higher scale for better large-size clarity
-      const scale = 8;
-      const height = 28;
+    function stripCodePrefix(text, prefix) {
+      const source = (text || '').trim();
+      if (!source) return '';
+      const normalizedPrefix = (prefix || '').toUpperCase();
+      if (!normalizedPrefix) return source;
+      const upperSource = source.toUpperCase();
+      if (upperSource.startsWith(normalizedPrefix)) {
+        return source.slice(normalizedPrefix.length).trim();
+      }
+      return source;
+    }
+
+    function makeBarcode(text, options = {}) {
+      const scale = Number.isFinite(options.scale) ? options.scale : 8;
+      const height = Number.isFinite(options.height) ? options.height : 28;
       const src = `/api/barcode?text=${encodeURIComponent(text)}&scale=${scale}&height=${height}`;
       return loadImage(src);
+    }
+
+    function drawBarcodeNoStretch(ctx, img, x, y, maxWidth, targetHeight) {
+      const naturalW = img.naturalWidth || img.width || maxWidth;
+      const naturalH = img.naturalHeight || img.height || targetHeight;
+      const scale = Math.min(targetHeight / naturalH, maxWidth / naturalW);
+      const drawW = Math.max(1, Math.round(naturalW * scale));
+      const drawH = Math.max(1, Math.round(naturalH * scale));
+      const drawY = y + Math.round((targetHeight - drawH) / 2);
+      ctx.drawImage(img, x, drawY, drawW, drawH);
     }
 
     function fitTextLine(ctx, text, maxWidth) {

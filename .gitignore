@@ -16,3 +16,14 @@ tmp
 !单文件版本/build/build_macos.sh
 !单文件版本/build/icons/
 !单文件版本/build/icons/**
+
+# Python runtime/cache artifacts
+**/__pycache__/
+*.py[cod]
+
+# Single-file version: keep build scripts/icons, ignore generated outputs
+单文件版本/build/pyinstaller/
+单文件版本/build/dmg-stage/
+单文件版本/build/*.spec
+单文件版本/build/verify-*.png
+单文件版本/build/icons/.DS_Store

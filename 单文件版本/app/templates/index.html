@@ -405,6 +405,19 @@
       color: var(--text-muted);
     }
 
+    .form-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .estimate-text {
+      margin: 0;
+      font-size: 0.78rem;
+      color: #4a5d82;
+      font-weight: 600;
+    }
+
     .btn-primary {
       border-radius: 999px;
       border: none;
@@ -543,6 +556,15 @@
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
       gap: 14px;
+    }
+
+    .preview-summary {
+      font-size: 0.8rem;
+      color: #4b5563;
+      background: #edf4ff;
+      border: 1px solid #d3e2ff;
+      border-radius: 10px;
+      padding: 7px 10px;
     }
 
     .card {
@@ -703,7 +725,10 @@
     <form id="codeForm">
       <div id="inputs"></div>
       <div class="form-footer">
-        <p class="hint">填完后点击按钮，一次性生成所有行的物料箱单标签。</p>
+        <div class="form-meta">
+          <p class="hint">填完后点击按钮，一次性生成所有行的物料箱单标签。</p>
+          <p id="estimateText" class="estimate-text">预计生成时间：-</p>
+        </div>
         <div class="form-actions">
           <label id="vdWrapper" class="vd-inline" for="vdInput">
             <strong>VD Code</strong>
@@ -735,6 +760,7 @@
           </button>
         </div>
       </div>
+      <div id="previewSummary" class="preview-summary" hidden></div>
       <section id="results" class="results"></section>
     </div>
     <div class="footer">
@@ -761,10 +787,22 @@
     const results = document.getElementById('results');
     const exportZipBtn = document.getElementById('exportZipBtn');
     const shutdownAppBtn = document.getElementById('shutdownAppBtn');
+    const estimateText = document.getElementById('estimateText');
+    const previewSummary = document.getElementById('previewSummary');
     const vdWrapper = document.getElementById('vdWrapper');
     const vdInput = document.getElementById('vdInput');
     const VD_STORAGE_KEY = 'vd-code';
     const HEARTBEAT_INTERVAL_MS = 15000;
+    const MAX_PREVIEW_CARDS = 40;
+    const EXPORT_CHUNK_SIZE = 30;
+    const ESTIMATE_SECONDS_PER_ROW = {
+      [MODE_BOX]: 0.084,
+      [MODE_P2]: 0.118
+    };
+    const ESTIMATE_BASE_SECONDS = {
+      [MODE_BOX]: 2,
+      [MODE_P2]: 3
+    };
     const clientId = createClientId();
     let heartbeatTimerId = null;
     let latestGeneratedLabels = [];
@@ -868,41 +906,75 @@
         return;
       }
 
+      const defaultExportLabel = '<span class="icon">🗜️</span>一键导出 ZIP';
       exportZipBtn.disabled = true;
+      exportZipBtn.innerHTML = '<span class="icon">⏳</span>准备导出...';
+      let sessionId = '';
       try {
-        const response = await fetch('/api/export-zip', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            files: latestGeneratedLabels.map(item => ({
-              filename: item.filename,
-              dataUrl: item.image
-            }))
-          })
+        const startResponse = await fetch('/api/export-zip/session/start', {
+          method: 'POST'
+        });
+        if (!startResponse.ok) {
+          throw new Error('导出会话启动失败，请确认后端已升级。');
+        }
+        const startPayload = await startResponse.json();
+        sessionId = String(startPayload.sessionId || '');
+        if (!sessionId) {
+          throw new Error('导出会话无效，请稍后重试。');
+        }
+
+        let uploaded = 0;
+        while (uploaded < latestGeneratedLabels.length) {
+          const chunk = latestGeneratedLabels.slice(uploaded, uploaded + EXPORT_CHUNK_SIZE);
+          const chunkForm = new FormData();
+          chunk.forEach(item => {
+            chunkForm.append('files', item.blob, item.filename);
+          });
+
+          const appendResponse = await fetch(`/api/export-zip/session/${encodeURIComponent(sessionId)}/append`, {
+            method: 'POST',
+            body: chunkForm
+          });
+          if (!appendResponse.ok) {
+            throw new Error('分片上传失败，请稍后重试。');
+          }
+
+          uploaded += chunk.length;
+          exportZipBtn.innerHTML = `<span class="icon">⏳</span>导出中 ${uploaded}/${latestGeneratedLabels.length}`;
+        }
+
+        const finishResponse = await fetch(`/api/export-zip/session/${encodeURIComponent(sessionId)}/finish`, {
+          method: 'POST'
         });
 
-        if (!response.ok) {
+        if (!finishResponse.ok) {
           let errorText = '导出失败，请稍后重试。';
           try {
-            const payload = await response.json();
+            const payload = await finishResponse.json();
             errorText = payload.error || errorText;
           } catch (_) {
             try {
-              errorText = (await response.text()) || errorText;
+              errorText = (await finishResponse.text()) || errorText;
             } catch (_) {}
           }
           throw new Error(errorText);
         }
 
-        const zipBlob = await response.blob();
+        const zipBlob = await finishResponse.blob();
         const zipName = buildZipName();
         downloadBlob(zipBlob, zipName);
       } catch (err) {
+        if (sessionId) {
+          try {
+            await fetch(`/api/export-zip/session/${encodeURIComponent(sessionId)}/abort`, {
+              method: 'POST'
+            });
+          } catch (_) {}
+        }
         console.error(err);
         showError(err.message || '导出 ZIP 失败，请稍后重试。');
       } finally {
+        exportZipBtn.innerHTML = defaultExportLabel;
         exportZipBtn.disabled = latestGeneratedLabels.length === 0;
       }
     });
@@ -912,7 +984,8 @@
       message.hidden = true;
       message.textContent = '';
       results.innerHTML = '';
-      latestGeneratedLabels = [];
+      clearGeneratedLabels();
+      updatePreviewSummary(0);
       exportZipBtn.disabled = true;
 
       saveActiveModeState();
@@ -939,6 +1012,7 @@
       }
 
       const rowCount = firstRequiredColumn.length;
+      updatePreviewSummary(rowCount);
       const requiredCols = [];
       const optionalCols = [];
       modeDef.fields.forEach((field, index) => {
@@ -996,7 +1070,7 @@
       } catch (err) {
         console.error(err);
         showError(err.message || '生成标签失败，请稍后重试。');
-        latestGeneratedLabels = [];
+        clearGeneratedLabels();
         exportZipBtn.disabled = true;
       }
     });
@@ -1058,6 +1132,9 @@
           }
 
           modeState[mode].fields[index] = textareaEl.value;
+          if (mode === activeMode) {
+            updateEstimateText();
+          }
         });
 
         textareaEl.classList.add('data-textarea');
@@ -1070,8 +1147,10 @@
       message.hidden = true;
       message.textContent = '';
       results.innerHTML = '';
-      latestGeneratedLabels = [];
+      clearGeneratedLabels();
+      updatePreviewSummary(0);
       exportZipBtn.disabled = true;
+      updateEstimateText();
     }
 
     function saveActiveModeState() {
@@ -1086,6 +1165,62 @@
       message.hidden = false;
     }
 
+    function clearGeneratedLabels() {
+      latestGeneratedLabels.forEach(item => {
+        if (item && typeof item.previewUrl === 'string' && item.previewUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      });
+      latestGeneratedLabels = [];
+    }
+
+    function updatePreviewSummary(rowCount) {
+      if (!previewSummary) return;
+      const total = Math.max(0, Number(rowCount) || 0);
+      const hiddenCount = Math.max(0, total - MAX_PREVIEW_CARDS);
+      if (hiddenCount > 0) {
+        previewSummary.hidden = false;
+        previewSummary.textContent = `已渲染前 ${MAX_PREVIEW_CARDS} 张预览，剩余 ${hiddenCount} 张未渲染，仅用于导出。`;
+      } else {
+        previewSummary.hidden = true;
+        previewSummary.textContent = '';
+      }
+    }
+
+    function getActiveModeRowCount() {
+      const modeDef = modeDefs[activeMode];
+      if (!modeDef) return 0;
+      const firstRequiredIndex = modeDef.fields.findIndex(field => field.required);
+      if (firstRequiredIndex < 0) return 0;
+      const textarea = inputsWrapper.querySelectorAll('.data-textarea')[firstRequiredIndex];
+      if (!textarea) return 0;
+      return textarea.value
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean).length;
+    }
+
+    function formatEstimateDuration(seconds) {
+      const safe = Math.max(0, Math.ceil(seconds || 0));
+      if (safe <= 60) {
+        return `${safe || 1} 秒`;
+      }
+      return `${Math.ceil(safe / 60)} 分钟`;
+    }
+
+    function updateEstimateText() {
+      if (!estimateText) return;
+      const rowCount = getActiveModeRowCount();
+      if (rowCount <= 0) {
+        estimateText.textContent = '预计生成时间：-';
+        return;
+      }
+      const unit = ESTIMATE_SECONDS_PER_ROW[activeMode] || ESTIMATE_SECONDS_PER_ROW[MODE_BOX];
+      const base = ESTIMATE_BASE_SECONDS[activeMode] || 0;
+      const estimatedSeconds = Math.ceil(base + rowCount * unit);
+      estimateText.textContent = `预计生成：${formatEstimateDuration(estimatedSeconds)}（${rowCount} 条）`;
+    }
+
     async function renderBoxLabelImage(columns, compliance = { msd: '', rohs: '' }) {
       const [boxCol = [], pnCol = [], qtyCol = [], mpnCol = [], makerCol = [], fourLCol = [], descCol = []] = columns;
       const rowCount = boxCol.length;
@@ -1093,7 +1228,7 @@
       const rohsDisplay = mapRohsLabel(compliance?.rohs || '');
 
       results.innerHTML = '';
-      latestGeneratedLabels = [];
+      clearGeneratedLabels();
 
       // 使用 SVG viewBox 坐标系对齐：原图 233.93 × 278.11，对应像素 1700 × 2368
       const VIEW_W = 233.93;
@@ -1318,10 +1453,17 @@
         ctx.drawImage(inner, MARGIN, MARGIN);
 
         // 输出到页面
-        const dataUrl = canvas.toDataURL('image/png');
+        const pngBlob = await canvasToBlob(canvas);
+        const previewUrl = URL.createObjectURL(pngBlob);
         const filename = `${pnRaw || `label-${i + 1}`}.png`;
         const pillText = [boxCode, pnCode, qtyCode, mpnCode, fourLCode || 'N/A', makerName].join('||');
-        appendResultCard(i, dataUrl, filename, pillText);
+        latestGeneratedLabels.push({
+          filename,
+          blob: pngBlob,
+          pill: pillText,
+          previewUrl
+        });
+        appendResultCard(i, previewUrl, pillText);
       }
     }
 
@@ -1331,7 +1473,7 @@
       const rohsDisplay = mapRohsLabel(compliance?.rohs || '');
 
       results.innerHTML = '';
-      latestGeneratedLabels = [];
+      clearGeneratedLabels();
 
       // P2 标签使用横向画布
       const VIEW_W = 278.11;
@@ -1549,22 +1691,27 @@
 
         ctx.drawImage(inner, MARGIN, MARGIN);
 
-        const dataUrl = canvas.toDataURL('image/png');
+        const pngBlob = await canvasToBlob(canvas);
+        const previewUrl = URL.createObjectURL(pngBlob);
         const filename = `${sBase || `p2-${i + 1}`}.png`;
         const pillText = qrPayloadParts.join('||');
-        appendResultCard(i, dataUrl, filename, pillText, true);
+        latestGeneratedLabels.push({
+          filename,
+          blob: pngBlob,
+          pill: pillText,
+          previewUrl
+        });
+        appendResultCard(i, previewUrl, pillText, true);
       }
     }
 
-    function appendResultCard(index, dataUrl, filename, pillText, isLandscape = false) {
-      latestGeneratedLabels.push({
-        filename,
-        image: dataUrl,
-        pill: pillText
-      });
+    function appendResultCard(index, previewUrl, pillText, isLandscape = false) {
+      if (index >= MAX_PREVIEW_CARDS) {
+        return;
+      }
 
       const imgEl = document.createElement('img');
-      imgEl.src = dataUrl;
+      imgEl.src = previewUrl;
       imgEl.alt = `标签预览 ${index + 1}`;
       if (isLandscape) {
         imgEl.classList.add('landscape-label');
@@ -1801,16 +1948,16 @@
       });
     }
 
-    function dataURLToBlob(dataUrl) {
-      const parts = dataUrl.split(',');
-      const mime = parts[0].match(/:(.*?);/)[1];
-      const bstr = atob(parts[1]);
-      let n = bstr.length;
-      const u8arr = new Uint8Array(n);
-      while (n--) {
-        u8arr[n] = bstr.charCodeAt(n);
-      }
-      return new Blob([u8arr], { type: mime });
+    function canvasToBlob(canvas) {
+      return new Promise((resolve, reject) => {
+        canvas.toBlob(blob => {
+          if (blob) {
+            resolve(blob);
+          } else {
+            reject(new Error('无法生成 PNG 图片数据'));
+          }
+        }, 'image/png');
+      });
     }
 
     function loadImage(src) {

@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 import webbrowser
 import zipfile
 from pathlib import Path
@@ -189,10 +190,109 @@ def _safe_png_filename(name: str, index: int) -> str:
     return cleaned
 
 
+class ExportZipSession:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._zip_buffer = io.BytesIO()
+        self._zip_file = zipfile.ZipFile(self._zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED)
+        self._seen_names: set[str] = set()
+        self._written = 0
+        self.created_at = time.time()
+        self.last_touched = self.created_at
+        self.closed = False
+
+    @property
+    def written(self) -> int:
+        return self._written
+
+    def append_file(self, filename: str, content: bytes) -> bool:
+        if not content:
+            return False
+
+        with self._lock:
+            if self.closed:
+                return False
+            self.last_touched = time.time()
+
+            safe_name = _safe_png_filename(filename, self._written + 1)
+            if safe_name in self._seen_names:
+                stem = safe_name[:-4]
+                suffix = 1
+                while f"{stem}-{suffix}.png" in self._seen_names:
+                    suffix += 1
+                safe_name = f"{stem}-{suffix}.png"
+
+            self._zip_file.writestr(safe_name, content)
+            self._seen_names.add(safe_name)
+            self._written += 1
+            return True
+
+    def finalize(self) -> bytes:
+        with self._lock:
+            if not self.closed:
+                self._zip_file.close()
+                self.closed = True
+            self.last_touched = time.time()
+            self._zip_buffer.seek(0)
+            return self._zip_buffer.getvalue()
+
+    def close(self) -> None:
+        with self._lock:
+            if self.closed:
+                return
+            self._zip_file.close()
+            self.closed = True
+            self.last_touched = time.time()
+
+
+class ExportZipSessionStore:
+    def __init__(self, *, ttl_seconds: int = 1800) -> None:
+        self._ttl_seconds = max(60, int(ttl_seconds))
+        self._lock = threading.Lock()
+        self._sessions: dict[str, ExportZipSession] = {}
+
+    def _cleanup_expired_locked(self) -> None:
+        now = time.time()
+        expired = [
+            sid
+            for sid, session in self._sessions.items()
+            if (now - session.last_touched) > self._ttl_seconds
+        ]
+        for sid in expired:
+            session = self._sessions.pop(sid, None)
+            if session is not None:
+                session.close()
+
+    def create(self) -> str:
+        with self._lock:
+            self._cleanup_expired_locked()
+            sid = uuid.uuid4().hex
+            self._sessions[sid] = ExportZipSession()
+            return sid
+
+    def get(self, session_id: str) -> ExportZipSession | None:
+        with self._lock:
+            self._cleanup_expired_locked()
+            return self._sessions.get(session_id)
+
+    def pop(self, session_id: str) -> ExportZipSession | None:
+        with self._lock:
+            self._cleanup_expired_locked()
+            return self._sessions.pop(session_id, None)
+
+    def abort(self, session_id: str) -> bool:
+        session = self.pop(session_id)
+        if session is None:
+            return False
+        session.close()
+        return True
+
+
 def create_app(server_controller: ServerController | None = None) -> Flask:
     app = Flask(__name__)
     app.config["JSON_AS_ASCII"] = False
     app.config["SERVER_CONTROLLER"] = server_controller
+    session_store = ExportZipSessionStore(ttl_seconds=1800)
 
     @app.get("/healthz")
     def healthz() -> Response:
@@ -282,6 +382,57 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
             max_age=0,
             etag=False,
         )
+
+    @app.post("/api/export-zip/session/start")
+    def api_export_zip_session_start() -> Response:
+        session_id = session_store.create()
+        return jsonify({"ok": True, "sessionId": session_id})
+
+    @app.post("/api/export-zip/session/<session_id>/append")
+    def api_export_zip_session_append(session_id: str) -> Response:
+        session = session_store.get(session_id)
+        if session is None:
+            return jsonify({"ok": False, "error": "session not found"}), 404
+
+        uploaded_files = request.files.getlist("files")
+        if not uploaded_files:
+            return jsonify({"ok": False, "error": "no files uploaded"}), 400
+
+        written = 0
+        for idx, file_item in enumerate(uploaded_files, start=1):
+            filename = file_item.filename or f"label-{idx:03d}.png"
+            payload = file_item.read()
+            if session.append_file(filename, payload):
+                written += 1
+
+        return jsonify({"ok": True, "written": written, "totalWritten": session.written})
+
+    @app.post("/api/export-zip/session/<session_id>/finish")
+    def api_export_zip_session_finish(session_id: str) -> Response:
+        session = session_store.pop(session_id)
+        if session is None:
+            return jsonify({"ok": False, "error": "session not found"}), 404
+
+        if session.written == 0:
+            session.close()
+            return jsonify({"ok": False, "error": "no valid PNG payload to export"}), 400
+
+        zip_bytes = session.finalize()
+        zip_name = f"labels-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+        return send_file(
+            io.BytesIO(zip_bytes),
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name=zip_name,
+            max_age=0,
+            etag=False,
+        )
+
+    @app.post("/api/export-zip/session/<session_id>/abort")
+    def api_export_zip_session_abort(session_id: str) -> Response:
+        if not session_store.abort(session_id):
+            return jsonify({"ok": False, "error": "session not found"}), 404
+        return jsonify({"ok": True})
 
     @app.post("/api/export-zip")
     def api_export_zip() -> Response:

@@ -73,6 +73,33 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn("pill.dataset.fullCode = pillText;", html)
         self.assertIn("copyToClipboard(pill.dataset.fullCode || pillText)", html)
 
+    def test_export_uses_chunked_session_upload(self):
+        response = self.client.get('/')
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("const EXPORT_CHUNK_SIZE = 30;", html)
+        self.assertIn("'/api/export-zip/session/start'", html)
+        self.assertIn("`/api/export-zip/session/${encodeURIComponent(sessionId)}/append`", html)
+        self.assertIn("`/api/export-zip/session/${encodeURIComponent(sessionId)}/finish`", html)
+        self.assertIn("const chunkForm = new FormData();", html)
+        self.assertNotIn("files: latestGeneratedLabels.map(item => ({", html)
+
+    def test_preview_limit_and_summary_marker_exist(self):
+        response = self.client.get('/')
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("const MAX_PREVIEW_CARDS = 40;", html)
+        self.assertIn("id=\"previewSummary\" class=\"preview-summary\" hidden", html)
+        self.assertIn("updatePreviewSummary(rowCount);", html)
+
+    def test_generation_estimate_ui_marker_exists(self):
+        response = self.client.get('/')
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("id=\"estimateText\" class=\"estimate-text\"", html)
+        self.assertIn("function updateEstimateText()", html)
+        self.assertIn("function formatEstimateDuration(seconds)", html)
+
     def test_p2_coo_and_ref_have_same_vertical_spacing_as_maker_to_coo(self):
         response = self.client.get('/')
         self.assertEqual(response.status_code, 200)

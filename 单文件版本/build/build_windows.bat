@@ -3,9 +3,10 @@ setlocal enabledelayedexpansion
 chcp 65001 >nul
 
 rem Build a Windows one-file executable with the bundled HTML frontends.
-rem The output EXE lands in dist\QRCodeLabelTool.exe.
+rem The output EXE lands in dist\Box Label Generator.exe.
 set "ROOT=%~dp0.."
 cd /d "%ROOT%"
+set "APP_NAME=Box Label Generator"
 set "ICON=%ROOT%\\build\\icons\\tag-label.ico"
 set "HTML1=%ROOT%\\index_v1.0.html"
 set "HTML2=%ROOT%\\index_v2.0.html"
@@ -21,7 +22,7 @@ python -m PyInstaller ^
   --onefile ^
   --windowed ^
   --icon "%ICON%" ^
-  --name QRCodeLabelTool ^
+  --name "%APP_NAME%" ^
   --distpath dist ^
   --workpath build\pyinstaller ^
   --specpath build ^
@@ -38,4 +39,4 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo Build complete: dist\QRCodeLabelTool.exe
+echo Build complete: dist\%APP_NAME%.exe

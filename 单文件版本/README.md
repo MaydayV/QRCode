@@ -49,7 +49,7 @@ python3 run.py --port 8080
 build\build_windows.bat
 ```
 
-输出：`dist\QRCodeLabelTool.exe`
+输出：`dist\Box Label Generator.exe`
 
 ### macOS DMG
 
@@ -59,7 +59,7 @@ build\build_windows.bat
 bash build/build_macos.sh
 ```
 
-输出：`dist/QRCodeLabelTool.app` 和 `dist/QRCodeLabelTool.dmg`
+输出：`dist/Box Label Generator.app` 和 `dist/Box Label Generator.dmg`
 
 ## 说明
 

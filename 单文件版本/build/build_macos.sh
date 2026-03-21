@@ -2,11 +2,12 @@
 set -euo pipefail
 
 # Build a macOS .app bundle first, then package a .dmg from that app.
-# The output app lands in dist/QRCodeLabelTool.app and the dmg in dist/QRCodeLabelTool.dmg.
+# The output app lands in dist/Box Label Generator.app and the dmg in dist/Box Label Generator.dmg.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 ICON_PATH="$ROOT/build/icons/tag-label.icns"
+APP_NAME="Box Label Generator"
 
 HTML_ARGS=()
 for file in "$ROOT"/*.html; do
@@ -26,15 +27,15 @@ python3 -m PyInstaller \
   --windowed \
   --onedir \
   --icon "$ICON_PATH" \
-  --name QRCodeLabelTool \
+  --name "$APP_NAME" \
   --distpath dist \
   --workpath build/pyinstaller \
   --specpath build \
   "${HTML_ARGS[@]}" \
   run.py
 
-APP_PATH="dist/QRCodeLabelTool.app"
-DMG_PATH="dist/QRCodeLabelTool.dmg"
+APP_PATH="dist/$APP_NAME.app"
+DMG_PATH="dist/$APP_NAME.dmg"
 
 if [[ -d "$APP_PATH" ]]; then
   STAGE_DIR="build/dmg-stage"
@@ -43,7 +44,7 @@ if [[ -d "$APP_PATH" ]]; then
   cp -R "$APP_PATH" "$STAGE_DIR/"
   ln -s /Applications "$STAGE_DIR/Applications"
   hdiutil create \
-    -volname "QRCodeLabelTool" \
+    -volname "$APP_NAME" \
     -srcfolder "$STAGE_DIR" \
     -ov \
     -format UDZO \

@@ -1,0 +1,29 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F2F8FF"/>
+      <stop offset="100%" stop-color="#D1E3FF"/>
+    </linearGradient>
+  </defs>
+  <rect x="82" y="82" width="860" height="860" rx="210" fill="url(#bg)" stroke="#A5C2F5" stroke-width="12"/>
+  <rect x="245" y="370" width="540" height="420" rx="52" fill="#D6A25E" stroke="#96642D" stroke-width="14"/>
+  <polygon points="245,370 512,226 785,370 512,500" fill="#E8C07C" stroke="#96642D" stroke-width="14"/>
+  <polygon points="785,380 867,432 867,758 785,790" fill="#BB8544" stroke="#96642D" stroke-width="12"/>
+  <polygon points="470,310 540,278 540,790 470,790" fill="#F6E1B0"/>
+  <rect x="368" y="585" width="296" height="144" rx="18" fill="#FFFFFF" stroke="#AAB8D3" stroke-width="6"/>
+  <g fill="#233044">
+    <rect x="390" y="612" width="10" height="62"/>
+    <rect x="408" y="612" width="6" height="62"/>
+    <rect x="419" y="612" width="8" height="62"/>
+    <rect x="433" y="612" width="12" height="62"/>
+    <rect x="451" y="612" width="5" height="62"/>
+    <rect x="462" y="612" width="10" height="62"/>
+    <rect x="478" y="612" width="6" height="62"/>
+    <rect x="489" y="612" width="10" height="62"/>
+    <rect x="505" y="612" width="5" height="62"/>
+    <rect x="516" y="612" width="12" height="62"/>
+    <rect x="534" y="612" width="8" height="62"/>
+    <rect x="548" y="612" width="6" height="62"/>
+    <rect x="560" y="612" width="10" height="62"/>
+  </g>
+</svg>

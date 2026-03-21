@@ -691,13 +691,13 @@ def run_server(
     thread = threading.Thread(target=_serve_forever, args=(server,), daemon=True)
     thread.start()
 
-    LOGGER.info("Serving QRCode app at %s", url)
+    LOGGER.info("Serving Box Label Generator at %s", url)
 
     if gui:
         try:
             import webview
 
-            webview.create_window("QRCode Label Tool", url)
+            webview.create_window("Box Label Generator", url)
             webview.start(debug=False)
             return 0
         except Exception as exc:  # pragma: no cover - optional dependency
@@ -720,7 +720,7 @@ def run_server(
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Local QRCode / barcode server")
+    parser = argparse.ArgumentParser(description="Box Label Generator local server")
     parser.add_argument("--host", default=os.environ.get("APP_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=_to_int(os.environ.get("APP_PORT"), 0))
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the browser")

@@ -40,9 +40,9 @@ jobs:
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QRCodeLabelTool-windows-exe
+          name: Box-Label-Generator-windows-exe
           path: |
-            单文件版本/dist/QRCodeLabelTool.exe
+            单文件版本/dist/Box Label Generator.exe
           if-no-files-found: error
 
   build-macos:
@@ -70,13 +70,13 @@ jobs:
 
       - name: Package APP bundle
         run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/QRCodeLabelTool.app dist/QRCodeLabelTool.app.zip
+          ditto -c -k --sequesterRsrc --keepParent "dist/Box Label Generator.app" "dist/Box Label Generator.app.zip"
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: QRCodeLabelTool-macos
+          name: Box-Label-Generator-macos
           path: |
-            单文件版本/dist/QRCodeLabelTool.dmg
-            单文件版本/dist/QRCodeLabelTool.app.zip
+            单文件版本/dist/Box Label Generator.dmg
+            单文件版本/dist/Box Label Generator.app.zip
           if-no-files-found: error

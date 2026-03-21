@@ -467,7 +467,13 @@
       font-size: 0.76rem;
       color: var(--text-muted);
       display: flex;
-      justify-content: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .copyright {
+      white-space: nowrap;
     }
   </style>
 </head>
@@ -519,7 +525,10 @@
       </div>
       <section id="results" class="results"></section>
     </div>
-    <div class="footer">适用于物料箱 BOX ID / 物料箱单标签快速生成场景。</div>
+    <div class="footer">
+      <span>适用于物料箱 BOX ID / 物料箱单标签快速生成场景。</span>
+      <span class="copyright">版权所有 © Colin</span>
+    </div>
   </main>
 
   <template id="inputTemplate">

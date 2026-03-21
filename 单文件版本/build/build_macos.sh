@@ -16,6 +16,9 @@ done
 if [[ -f "$ROOT/app/templates/index.html" ]]; then
   HTML_ARGS+=(--add-data "$ROOT/app/templates/index.html:app/templates")
 fi
+if [[ -d "$ROOT/app/static" ]]; then
+  HTML_ARGS+=(--add-data "$ROOT/app/static:app/static")
+fi
 
 python3 -m PyInstaller \
   --noconfirm \

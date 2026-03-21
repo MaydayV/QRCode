@@ -4,3 +4,5 @@ python-barcode[images]>=0.15,<0.16
 qrcode[pil]>=7.4,<8
 pywebview>=5.0,<6
 pyinstaller>=6.0,<7
+openpyxl>=3.1,<4
+xlrd>=2.0,<3

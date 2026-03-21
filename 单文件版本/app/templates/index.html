@@ -36,9 +36,19 @@
       <span class="tip-pill">行数必须一致，例如：3 行 + 3 行 + 3 行</span>
       <span class="tip-pill">拼接格式：<code>123||456||789</code></span>
     </div>
-    <div class="mode-tabs" id="modeTabs">
-      <button type="button" class="mode-tab active" data-mode="box">BOX ID label</button>
-      <button type="button" class="mode-tab" data-mode="p2">P2 label</button>
+    <div class="mode-toolbar">
+      <div class="mode-tabs" id="modeTabs">
+        <button type="button" class="mode-tab active" data-mode="box">BOX ID label</button>
+        <button type="button" class="mode-tab" data-mode="p2">P2 label</button>
+      </div>
+      <div class="import-tools">
+        <button type="button" id="importDataBtn" class="btn-soft import-btn">
+          <span class="icon">📥</span>
+          导入 Excel/CSV
+        </button>
+        <button type="button" id="importTemplateLink" class="import-template-link">下载示例模板（CSV）</button>
+        <input id="importFileInput" type="file" accept='.xlsx,.xls,.xlsm,.csv' hidden>
+      </div>
     </div>
 
     <form id="codeForm">

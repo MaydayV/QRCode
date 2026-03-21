@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import csv
 import datetime as dt
 import io
 import logging
@@ -46,6 +47,29 @@ HTML_REWRITES = (
     (re.compile(r"https://bwipjs-api\.metafloor\.com/\?"), "/api/barcode?"),
     (re.compile(r"https://api\.qrserver\.com/v1/create-qr-code/\?"), "/api/qrcode?"),
 )
+
+IMPORT_HEADERS_BY_MODE: dict[str, list[str]] = {
+    "box": [
+        "BOX ID",
+        "P/N",
+        "QTY",
+        "MPN (QVL)",
+        "Maker",
+        "4L",
+        "MITAC P/N description",
+    ],
+    "p2": [
+        "P2",
+        "Mitac PN",
+        "QTY",
+        "MPN (QVL)",
+        "DATE",
+        "Lot No.",
+        "Manufacturer",
+        "4L",
+        "REF",
+    ],
+}
 
 
 class ServerController:
@@ -178,6 +202,81 @@ def _decode_base64_data_url(data: str) -> bytes:
         return base64.b64decode(text, validate=False)
     except (ValueError, binascii.Error):
         return b""
+
+
+def _normalize_import_header(text: str) -> str:
+    return re.sub(r"\s+", "", (text or "").strip()).casefold()
+
+
+def _normalize_import_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, dt.datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, dt.date):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+        return format(value, "g")
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            return value.decode("latin1", errors="ignore").strip()
+    return str(value).strip()
+
+
+def _parse_csv_rows(raw: bytes) -> list[list[Any]]:
+    text = ""
+    for encoding in ("utf-8-sig", "gb18030", "latin1"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    reader = csv.reader(io.StringIO(text))
+    return [list(row) for row in reader]
+
+
+def _parse_xlsx_rows(raw: bytes) -> list[list[Any]]:
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:  # pragma: no cover - dependency should exist in packaged builds
+        raise RuntimeError("缺少 openpyxl 依赖，无法读取 xlsx/xlsm 文件。") from exc
+
+    workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+    try:
+        sheet = workbook.worksheets[0]
+        return [list(row) for row in sheet.iter_rows(values_only=True)]
+    finally:
+        workbook.close()
+
+
+def _parse_xls_rows(raw: bytes) -> list[list[Any]]:
+    try:
+        import xlrd
+    except ImportError as exc:  # pragma: no cover - dependency should exist in packaged builds
+        raise RuntimeError("缺少 xlrd 依赖，无法读取 xls 文件。") from exc
+
+    workbook = xlrd.open_workbook(file_contents=raw)
+    sheet = workbook.sheet_by_index(0)
+    return [sheet.row_values(idx) for idx in range(sheet.nrows)]
+
+
+def _load_import_rows(filename: str, payload: bytes) -> list[list[Any]]:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix == ".csv":
+        return _parse_csv_rows(payload)
+    if suffix in {".xlsx", ".xlsm"}:
+        return _parse_xlsx_rows(payload)
+    if suffix == ".xls":
+        return _parse_xls_rows(payload)
+    raise ValueError("仅支持导入 .xlsx / .xls / .xlsm / .csv 文件。")
 
 
 def _safe_png_filename(name: str, index: int) -> str:
@@ -330,6 +429,82 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
             daemon=True,
         ).start()
         return jsonify({"ok": True})
+
+    @app.post("/api/import-table")
+    def api_import_table() -> Response:
+        mode = str(request.form.get("mode") or "").strip().lower()
+        expected_headers = IMPORT_HEADERS_BY_MODE.get(mode)
+        if not expected_headers:
+            return jsonify({"ok": False, "error": "mode 无效，请选择 BOX ID 或 P2。"}), 400
+
+        file_item = request.files.get("file")
+        if file_item is None or not file_item.filename:
+            return jsonify({"ok": False, "error": "请选择要导入的文件。"}), 400
+
+        try:
+            payload = file_item.read()
+            rows = _load_import_rows(file_item.filename, payload)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except RuntimeError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 500
+        except Exception:
+            return jsonify({"ok": False, "error": "文件解析失败，请确认格式正确。"}), 400
+
+        if not rows:
+            return jsonify({"ok": False, "error": "文件内容为空。"}), 400
+
+        header_row = [_normalize_import_cell(cell) for cell in rows[0]]
+        if len(header_row) < len(expected_headers):
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "表头列数不足，请使用示例模板并保持列顺序一致。",
+                        "expectedHeaders": expected_headers,
+                    }
+                ),
+                400,
+            )
+
+        actual_headers = header_row[: len(expected_headers)]
+        expected_normalized = [_normalize_import_header(v) for v in expected_headers]
+        actual_normalized = [_normalize_import_header(v) for v in actual_headers]
+        if actual_normalized != expected_normalized:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "表头顺序不匹配，请按页面输入框顺序填写后重试。",
+                        "expectedHeaders": expected_headers,
+                        "actualHeaders": actual_headers,
+                    }
+                ),
+                400,
+            )
+
+        columns: list[list[str]] = [[] for _ in expected_headers]
+        row_count = 0
+        for row in rows[1:]:
+            converted = [
+                _normalize_import_cell(row[idx]) if idx < len(row) else ""
+                for idx in range(len(expected_headers))
+            ]
+            if not any(converted):
+                continue
+            row_count += 1
+            for idx, value in enumerate(converted):
+                columns[idx].append(value)
+
+        return jsonify(
+            {
+                "ok": True,
+                "mode": mode,
+                "expectedHeaders": expected_headers,
+                "rowCount": row_count,
+                "columns": columns,
+            }
+        )
 
     @app.route("/api/barcode", methods=["GET", "POST"])
     def api_barcode() -> Response:

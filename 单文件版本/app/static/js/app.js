@@ -12,6 +12,9 @@
     const previewSummary = document.getElementById('previewSummary');
     const vdWrapper = document.getElementById('vdWrapper');
     const vdInput = document.getElementById('vdInput');
+    const importDataBtn = document.getElementById('importDataBtn');
+    const importTemplateLink = document.getElementById('importTemplateLink');
+    const importFileInput = document.getElementById('importFileInput');
     const VD_STORAGE_KEY = 'vd-code';
     const HEARTBEAT_INTERVAL_MS = 15000;
     const MAX_PREVIEW_CARDS = 40;
@@ -72,6 +75,11 @@
       [MODE_P2]: { fields: [], compliance: { rohs: '' } }
     };
 
+    const importTemplateRows = {
+      [MODE_BOX]: ['B359111432000001', '271061220106', '10000', 'RC0402FR-0722RL', 'YAGEO', 'TW', '厚膜电阻 0402'],
+      [MODE_P2]: ['359111504001FA', '271061220106', '4000', 'RC0402FR-0722RL', '1504', '150411A', 'YAGEO', 'TW', 'R0000000']
+    };
+
     initializeModeState();
     setupModeTabs();
     renderMode(MODE_BOX);
@@ -84,6 +92,9 @@
     vdInput.addEventListener('input', () => {
       localStorage.setItem(VD_STORAGE_KEY, vdInput.value.trim());
     });
+    importDataBtn.addEventListener('click', handleImportClick);
+    importTemplateLink.addEventListener('click', downloadImportTemplate);
+    importFileInput.addEventListener('change', handleImportFileSelected);
 
     startHeartbeat();
     window.addEventListener('pagehide', sendHeartbeat, { passive: true });
@@ -324,6 +335,7 @@
 
       const modeDef = modeDefs[mode];
       vdWrapper.classList.toggle('hidden', !modeDef.showVD);
+      updateImportTemplateLabel(modeDef.name);
 
       inputsWrapper.innerHTML = '';
       modeDef.fields.forEach((field, index) => {
@@ -374,11 +386,93 @@
       updateEstimateText();
     }
 
+    function updateImportTemplateLabel(modeName) {
+      if (!importTemplateLink) return;
+      importTemplateLink.textContent = `下载 ${modeName} 示例模板（CSV）`;
+    }
+
     function saveActiveModeState() {
       const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
       if (!modeDefs[activeMode]) return;
       modeState[activeMode].fields = modeDefs[activeMode].fields.map((_, index) => textareas[index]?.value || '');
       modeState[activeMode].compliance = getComplianceSelection(activeMode);
+    }
+
+    function handleImportClick() {
+      if (!importFileInput) return;
+      importFileInput.value = '';
+      importFileInput.click();
+    }
+
+    async function handleImportFileSelected(event) {
+      const file = event.target?.files?.[0];
+      if (!file) return;
+
+      const defaultLabel = '<span class="icon">📥</span>导入 Excel/CSV';
+      importDataBtn.disabled = true;
+      importDataBtn.innerHTML = '<span class="icon">⏳</span>导入中...';
+
+      try {
+        const formData = new FormData();
+        formData.append('mode', activeMode);
+        formData.append('file', file);
+
+        const response = await fetch('/api/import-table', {
+          method: 'POST',
+          body: formData
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.ok) {
+          throw new Error(payload.error || '导入失败，请确认文件格式和表头顺序。');
+        }
+
+        applyImportedColumns(payload.columns || []);
+        updatePreviewSummary(payload.rowCount || 0);
+        message.hidden = true;
+        message.textContent = '';
+      } catch (err) {
+        console.error(err);
+        showError(err.message || '导入失败，请稍后重试。');
+      } finally {
+        importDataBtn.innerHTML = defaultLabel;
+        importDataBtn.disabled = false;
+      }
+    }
+
+    function applyImportedColumns(columns) {
+      const modeDef = modeDefs[activeMode];
+      if (!modeDef) return;
+
+      const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
+      modeDef.fields.forEach((_, index) => {
+        const textarea = textareas[index];
+        if (!textarea) return;
+        const values = Array.isArray(columns[index]) ? columns[index] : [];
+        textarea.value = values.join('\n');
+        textarea.dispatchEvent(new Event('input'));
+      });
+
+      saveActiveModeState();
+      updateEstimateText();
+      results.innerHTML = '';
+      clearGeneratedLabels();
+      exportZipBtn.disabled = true;
+    }
+
+    function downloadImportTemplate() {
+      const modeDef = modeDefs[activeMode];
+      if (!modeDef) return;
+
+      const headers = modeDef.fields.map(field => field.label);
+      const sampleRow = importTemplateRows[activeMode] || [];
+      const csvText = [
+        headers.map(csvEscape).join(','),
+        sampleRow.map(csvEscape).join(',')
+      ].join('\r\n') + '\r\n';
+
+      const blob = new Blob([`\ufeff${csvText}`], { type: 'text/csv;charset=utf-8;' });
+      const safeName = modeDef.name.replace(/\s+/g, '-').toLowerCase();
+      downloadBlob(blob, `${safeName}-import-template.csv`);
     }
 
     function showError(text) {
@@ -1123,6 +1217,14 @@
       const ascent = m.actualBoundingBoxAscent || (fallbackFontPx * 0.78);
       const descent = m.actualBoundingBoxDescent || (fallbackFontPx * 0.22);
       return { ascent, descent };
+    }
+
+    function csvEscape(value) {
+      const text = String(value ?? '');
+      if (/[",\r\n]/.test(text)) {
+        return `"${text.replace(/"/g, '""')}"`;
+      }
+      return text;
     }
 
     function buildZipName() {

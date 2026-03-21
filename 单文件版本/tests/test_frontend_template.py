@@ -116,6 +116,16 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn("function updateEstimateText()", js)
         self.assertIn("function formatEstimateDuration(seconds)", js)
 
+    def test_index_contains_import_controls(self):
+        html = self._get_index_html()
+        js = self._get_app_js()
+        self.assertIn('id="importDataBtn"', html)
+        self.assertIn('id="importTemplateLink"', html)
+        self.assertIn('id="importFileInput"', html)
+        self.assertIn("accept='.xlsx,.xls,.xlsm,.csv'", html)
+        self.assertIn("function handleImportClick()", js)
+        self.assertIn("function downloadImportTemplate()", js)
+
     def test_p2_coo_and_ref_have_same_vertical_spacing_as_maker_to_coo(self):
         js = self._get_app_js()
         self.assertIn('cooText: { x: 104.0, y: 170.9 }', js)

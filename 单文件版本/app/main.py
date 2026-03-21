@@ -47,6 +47,70 @@ HTML_REWRITES = (
 )
 
 
+class ServerController:
+    """
+    Manage lifecycle hooks for the local web server.
+
+    - Allows explicit shutdown from the web page.
+    - Auto-shuts down after browser inactivity to avoid background zombie processes.
+    """
+
+    def __init__(
+        self,
+        *,
+        idle_timeout_seconds: int = 120,
+        startup_grace_seconds: int = 90,
+        enable_idle_shutdown: bool = False,
+    ) -> None:
+        now = time.time()
+        self._lock = threading.Lock()
+        self._server = None
+        self._started_at = now
+        self._last_heartbeat = now
+        self._idle_timeout_seconds = max(30, int(idle_timeout_seconds))
+        self._startup_grace_seconds = max(15, int(startup_grace_seconds))
+        self._enable_idle_shutdown = bool(enable_idle_shutdown)
+        self._shutdown_requested = False
+
+    def attach_server(self, server) -> None:
+        now = time.time()
+        with self._lock:
+            self._server = server
+            self._started_at = now
+            self._last_heartbeat = now
+
+    def set_idle_shutdown_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._enable_idle_shutdown = bool(enabled)
+
+    def note_heartbeat(self, client_id: str = "") -> None:
+        del client_id  # reserved for future per-client tracking
+        with self._lock:
+            self._last_heartbeat = time.time()
+
+    def should_idle_shutdown(self, now_ts: float | None = None) -> bool:
+        now = now_ts or time.time()
+        with self._lock:
+            if not self._enable_idle_shutdown or self._shutdown_requested:
+                return False
+            if (now - self._started_at) < self._startup_grace_seconds:
+                return False
+            return (now - self._last_heartbeat) > self._idle_timeout_seconds
+
+    def request_shutdown(self, reason: str = "manual") -> bool:
+        with self._lock:
+            if self._shutdown_requested:
+                return False
+            server = self._server
+            if server is None:
+                return False
+            self._shutdown_requested = True
+
+        LOGGER.info("Shutting down server (%s)", reason)
+        server.shutdown()
+        return True
+
+
 def project_root() -> Path:
     bundle_root = getattr(sys, "_MEIPASS", None)
     if bundle_root:
@@ -125,9 +189,10 @@ def _safe_png_filename(name: str, index: int) -> str:
     return cleaned
 
 
-def create_app() -> Flask:
+def create_app(server_controller: ServerController | None = None) -> Flask:
     app = Flask(__name__)
     app.config["JSON_AS_ASCII"] = False
+    app.config["SERVER_CONTROLLER"] = server_controller
 
     @app.get("/healthz")
     def healthz() -> Response:
@@ -144,6 +209,27 @@ def create_app() -> Flask:
         if candidate.is_file() and candidate.suffix.lower() == ".html":
             return _render_html_file(candidate)
         abort(404)
+
+    @app.post("/api/heartbeat")
+    def api_heartbeat() -> Response:
+        payload = request.get_json(silent=True)
+        client_id = ""
+        if isinstance(payload, dict):
+            client_id = str(payload.get("clientId") or "").strip()
+        if server_controller is not None:
+            server_controller.note_heartbeat(client_id)
+        return jsonify({"ok": True})
+
+    @app.post("/api/shutdown")
+    def api_shutdown() -> Response:
+        if server_controller is None:
+            return jsonify({"ok": False, "error": "shutdown controller unavailable"}), 503
+        threading.Thread(
+            target=server_controller.request_shutdown,
+            kwargs={"reason": "requested-from-web"},
+            daemon=True,
+        ).start()
+        return jsonify({"ok": True})
 
     @app.route("/api/barcode", methods=["GET", "POST"])
     def api_barcode() -> Response:
@@ -269,8 +355,10 @@ def run_server(
     open_browser: bool = True,
     gui: bool = False,
 ) -> int:
-    app = create_app()
+    server_controller = ServerController()
+    app = create_app(server_controller=server_controller)
     server = make_server(host, port, app)
+    server_controller.attach_server(server)
     actual_port = int(server.server_port)
     url = f"http://{host}:{actual_port}/"
 
@@ -290,14 +378,16 @@ def run_server(
             LOGGER.warning("pywebview unavailable, falling back to browser mode: %s", exc)
 
     if open_browser:
+        server_controller.set_idle_shutdown_enabled(True)
         _open_browser(url)
 
     try:
         while thread.is_alive():
+            if server_controller.should_idle_shutdown():
+                server_controller.request_shutdown(reason="browser-inactive-timeout")
             time.sleep(0.2)
     except KeyboardInterrupt:
-        LOGGER.info("Shutting down server")
-        server.shutdown()
+        server_controller.request_shutdown(reason="keyboard-interrupt")
         thread.join(timeout=2.0)
 
     return 0

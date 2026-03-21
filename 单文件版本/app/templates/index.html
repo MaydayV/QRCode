@@ -378,6 +378,17 @@
       transform: none;
     }
 
+    .btn-danger-soft {
+      color: #9a3412;
+      background: linear-gradient(135deg, #fff8f2 0%, #ffefe6 100%);
+      border-color: #f1c7b2;
+      box-shadow: 0 8px 18px rgba(217, 119, 6, 0.12);
+    }
+
+    .btn-danger-soft:hover:not(:disabled) {
+      box-shadow: 0 12px 22px rgba(217, 119, 6, 0.16);
+    }
+
     button span.icon {
       font-size: 1.1rem;
     }
@@ -557,6 +568,10 @@
             <span class="icon">🗜️</span>
             一键导出 ZIP
           </button>
+          <button type="button" id="shutdownAppBtn" class="btn-soft btn-danger-soft">
+            <span class="icon">⏻</span>
+            退出程序
+          </button>
           <button type="submit">
             <span class="icon">📄</span>
             生成标签
@@ -596,8 +611,12 @@
     const message = document.getElementById('message');
     const results = document.getElementById('results');
     const exportZipBtn = document.getElementById('exportZipBtn');
+    const shutdownAppBtn = document.getElementById('shutdownAppBtn');
     const vdInput = document.getElementById('vdInput');
     const VD_STORAGE_KEY = 'vd-code';
+    const HEARTBEAT_INTERVAL_MS = 15000;
+    const clientId = createClientId();
+    let heartbeatTimerId = null;
     let latestGeneratedLabels = [];
 
     const labelHints = [
@@ -655,6 +674,42 @@
     }
     vdInput.addEventListener('input', () => {
       localStorage.setItem(VD_STORAGE_KEY, vdInput.value.trim());
+    });
+
+    startHeartbeat();
+    window.addEventListener('pagehide', sendHeartbeat, { passive: true });
+
+    shutdownAppBtn.addEventListener('click', async () => {
+      const shouldShutdown = window.confirm('确认关闭本地服务并退出吗？');
+      if (!shouldShutdown) return;
+
+      shutdownAppBtn.disabled = true;
+      try {
+        const response = await fetch('/api/shutdown', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ clientId })
+        });
+        if (!response.ok) {
+          throw new Error('关闭服务失败，请稍后重试。');
+        }
+      } catch (err) {
+        console.error(err);
+        showError(err.message || '关闭服务失败，请稍后重试。');
+        shutdownAppBtn.disabled = false;
+        return;
+      }
+
+      if (heartbeatTimerId) {
+        clearInterval(heartbeatTimerId);
+        heartbeatTimerId = null;
+      }
+      shutdownAppBtn.innerHTML = '<span class="icon">✅</span>已关闭';
+      setTimeout(() => {
+        window.close();
+      }, 220);
     });
 
     exportZipBtn.addEventListener('click', async () => {
@@ -1060,6 +1115,31 @@
     function deriveVD(boxRaw) {
       const digits = boxRaw.replace(/\D/g, '');
       return digits.slice(0, 6) || boxRaw.slice(0, 6) || '';
+    }
+
+    function createClientId() {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        return window.crypto.randomUUID();
+      }
+      return `client-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    }
+
+    function sendHeartbeat() {
+      fetch('/api/heartbeat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ clientId }),
+        keepalive: true
+      }).catch(() => {
+        // ignore transient connection errors during shutdown
+      });
+    }
+
+    function startHeartbeat() {
+      sendHeartbeat();
+      heartbeatTimerId = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
     }
 
     function appendComplianceCard() {

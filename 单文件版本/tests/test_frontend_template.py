@@ -126,6 +126,21 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn("function handleImportClick()", js)
         self.assertIn("function downloadImportTemplate()", js)
 
+    def test_index_contains_startup_policy_modal(self):
+        html = self._get_index_html()
+        js = self._get_app_js()
+        css = self._get_app_css()
+        self.assertIn('id="policyModal"', html)
+        self.assertIn('id="policyAgreeCheckbox"', html)
+        self.assertIn('id="acceptPolicyBtn"', html)
+        self.assertIn('id="rejectPolicyBtn"', html)
+        self.assertIn('使用须知、隐私政策与版权声明', html)
+        self.assertIn('我已阅读并同意以上条款', html)
+        self.assertIn('const POLICY_TIMEOUT_SECONDS = 30;', js)
+        self.assertIn('function startStartupPolicyGuard()', js)
+        self.assertIn('function rejectPolicyAndExit(', js)
+        self.assertIn('.policy-modal-overlay', css)
+
     def test_p2_coo_and_ref_have_same_vertical_spacing_as_maker_to_coo(self):
         js = self._get_app_js()
         self.assertIn('cooText: { x: 104.0, y: 170.9 }', js)

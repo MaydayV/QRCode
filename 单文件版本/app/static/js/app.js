@@ -15,8 +15,14 @@
     const importDataBtn = document.getElementById('importDataBtn');
     const importTemplateLink = document.getElementById('importTemplateLink');
     const importFileInput = document.getElementById('importFileInput');
+    const policyModal = document.getElementById('policyModal');
+    const policyAgreeCheckbox = document.getElementById('policyAgreeCheckbox');
+    const acceptPolicyBtn = document.getElementById('acceptPolicyBtn');
+    const rejectPolicyBtn = document.getElementById('rejectPolicyBtn');
+    const policyCountdownText = document.getElementById('policyCountdownText');
     const VD_STORAGE_KEY = 'vd-code';
     const HEARTBEAT_INTERVAL_MS = 15000;
+    const POLICY_TIMEOUT_SECONDS = 30;
     const MAX_PREVIEW_CARDS = 40;
     const EXPORT_CHUNK_SIZE = 30;
     const ESTIMATE_SECONDS_PER_ROW = {
@@ -29,6 +35,10 @@
     };
     const clientId = createClientId();
     let heartbeatTimerId = null;
+    let policyCountdownTimerId = null;
+    let policySecondsRemaining = POLICY_TIMEOUT_SECONDS;
+    let policyGuardResolved = false;
+    let policyExitInProgress = false;
     let latestGeneratedLabels = [];
     let activeMode = MODE_BOX;
 
@@ -95,8 +105,16 @@
     importDataBtn.addEventListener('click', handleImportClick);
     importTemplateLink.addEventListener('click', downloadImportTemplate);
     importFileInput.addEventListener('change', handleImportFileSelected);
+    policyAgreeCheckbox?.addEventListener('change', () => {
+      acceptPolicyBtn.disabled = !policyAgreeCheckbox.checked;
+    });
+    acceptPolicyBtn?.addEventListener('click', acceptPolicyAndContinue);
+    rejectPolicyBtn?.addEventListener('click', () => {
+      rejectPolicyAndExit('manual-reject');
+    });
 
     startHeartbeat();
+    startStartupPolicyGuard();
     window.addEventListener('pagehide', sendHeartbeat, { passive: true });
 
     shutdownAppBtn.addEventListener('click', async () => {
@@ -104,32 +122,15 @@
       if (!shouldShutdown) return;
 
       shutdownAppBtn.disabled = true;
-      try {
-        const response = await fetch('/api/shutdown', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ clientId })
-        });
-        if (!response.ok) {
-          throw new Error('关闭服务失败，请稍后重试。');
-        }
-      } catch (err) {
-        console.error(err);
-        showError(err.message || '关闭服务失败，请稍后重试。');
+      const ok = await requestShutdown('manual');
+      if (!ok) {
         shutdownAppBtn.disabled = false;
         return;
       }
 
-      if (heartbeatTimerId) {
-        clearInterval(heartbeatTimerId);
-        heartbeatTimerId = null;
-      }
+      stopHeartbeat();
       shutdownAppBtn.innerHTML = '<span class="icon">✅</span>已关闭';
-      setTimeout(() => {
-        window.close();
-      }, 220);
+      closeWindowSoon(220);
     });
 
     exportZipBtn.addEventListener('click', async () => {
@@ -396,6 +397,73 @@
       if (!modeDefs[activeMode]) return;
       modeState[activeMode].fields = modeDefs[activeMode].fields.map((_, index) => textareas[index]?.value || '');
       modeState[activeMode].compliance = getComplianceSelection(activeMode);
+    }
+
+    function startStartupPolicyGuard() {
+      if (!policyModal) return;
+      document.body.classList.add('policy-modal-open');
+      policyModal.hidden = false;
+      policySecondsRemaining = POLICY_TIMEOUT_SECONDS;
+      policyGuardResolved = false;
+      policyExitInProgress = false;
+
+      if (policyAgreeCheckbox) {
+        policyAgreeCheckbox.checked = false;
+      }
+      if (acceptPolicyBtn) {
+        acceptPolicyBtn.disabled = true;
+      }
+      updatePolicyCountdownText();
+
+      if (policyCountdownTimerId) {
+        clearInterval(policyCountdownTimerId);
+      }
+      policyCountdownTimerId = setInterval(() => {
+        policySecondsRemaining -= 1;
+        if (policySecondsRemaining <= 0) {
+          clearInterval(policyCountdownTimerId);
+          policyCountdownTimerId = null;
+          rejectPolicyAndExit('timeout');
+          return;
+        }
+        updatePolicyCountdownText();
+      }, 1000);
+    }
+
+    function updatePolicyCountdownText() {
+      if (!policyCountdownText) return;
+      policyCountdownText.textContent = `未操作将在 ${Math.max(0, policySecondsRemaining)} 秒后自动关闭`;
+    }
+
+    function acceptPolicyAndContinue() {
+      if (!policyAgreeCheckbox?.checked || policyGuardResolved || policyExitInProgress) {
+        return;
+      }
+      policyGuardResolved = true;
+      if (policyCountdownTimerId) {
+        clearInterval(policyCountdownTimerId);
+        policyCountdownTimerId = null;
+      }
+      policyModal.hidden = true;
+      document.body.classList.remove('policy-modal-open');
+    }
+
+    async function rejectPolicyAndExit(reason = 'timeout') {
+      if (policyGuardResolved || policyExitInProgress) return;
+      policyExitInProgress = true;
+      if (policyCountdownTimerId) {
+        clearInterval(policyCountdownTimerId);
+        policyCountdownTimerId = null;
+      }
+
+      if (acceptPolicyBtn) acceptPolicyBtn.disabled = true;
+      if (rejectPolicyBtn) rejectPolicyBtn.disabled = true;
+      if (policyCountdownText) {
+        policyCountdownText.textContent = '正在退出...';
+      }
+
+      await requestShutdown(`policy-${reason}`, false);
+      closeWindowSoon(200);
     }
 
     function handleImportClick() {
@@ -1099,9 +1167,45 @@
       });
     }
 
+    function stopHeartbeat() {
+      if (heartbeatTimerId) {
+        clearInterval(heartbeatTimerId);
+        heartbeatTimerId = null;
+      }
+    }
+
     function startHeartbeat() {
       sendHeartbeat();
       heartbeatTimerId = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
+    }
+
+    async function requestShutdown(reason = 'manual', showErrorOnFailure = true) {
+      try {
+        const response = await fetch('/api/shutdown', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ clientId, reason })
+        });
+        if (!response.ok) {
+          throw new Error('关闭服务失败，请稍后重试。');
+        }
+        return true;
+      } catch (err) {
+        console.error(err);
+        if (showErrorOnFailure) {
+          showError(err.message || '关闭服务失败，请稍后重试。');
+        }
+        return false;
+      }
+    }
+
+    function closeWindowSoon(delayMs = 220) {
+      stopHeartbeat();
+      setTimeout(() => {
+        window.close();
+      }, Math.max(0, Number(delayMs) || 0));
     }
 
     function appendComplianceCard(mode, complianceState = {}) {

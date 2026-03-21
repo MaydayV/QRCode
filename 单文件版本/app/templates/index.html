@@ -7,6 +7,36 @@
   <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
+  <div id="policyModal" class="policy-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="policyModalTitle">
+    <section class="policy-modal-card">
+      <header class="policy-modal-header">
+        <h2 id="policyModalTitle">使用须知、隐私政策与版权声明</h2>
+      </header>
+      <div class="policy-modal-body">
+        <p>欢迎使用本工具。为保障版权与数据安全，请在使用前阅读并同意以下内容：</p>
+        <ol>
+          <li>本软件为离线工具，所有数据处理均在本机完成，不会主动上传至网络。</li>
+          <li>本软件及其代码、界面、功能设计与生成规则的相关权利，均归 Colin 所有。</li>
+          <li>任何个人或组织不得对本软件进行破解、反向工程、二次打包、篡改、售卖，或用于任何未经授权的商业分发。</li>
+          <li>未经授权，不得删除或修改软件中的版权标识与声明信息。</li>
+          <li>使用者应合法合规使用本软件；因违规使用造成的风险与责任由使用者自行承担。</li>
+          <li>继续使用即表示您已阅读、理解并同意本声明全部内容。权利人保留依法追究相关责任的权利。</li>
+        </ol>
+      </div>
+      <footer class="policy-modal-footer">
+        <label class="policy-agree">
+          <input id="policyAgreeCheckbox" type="checkbox">
+          <span>我已阅读并同意以上条款</span>
+        </label>
+        <p id="policyCountdownText" class="policy-countdown">未操作将在 30 秒后自动关闭</p>
+        <div class="policy-actions">
+          <button type="button" id="rejectPolicyBtn" class="btn-soft btn-danger-soft">拒绝并退出</button>
+          <button type="button" id="acceptPolicyBtn" class="btn-primary" disabled>已阅读并接受</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+
   <main class="app">
     <header class="header">
       <h1>

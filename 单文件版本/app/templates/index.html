@@ -188,6 +188,56 @@
       background: #ffffff;
     }
 
+    .compliance-card {
+      padding: 8px 9px;
+      border-radius: 10px;
+      background: #ffffff;
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .compliance-title {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      font-weight: 600;
+      line-height: 1.2;
+    }
+
+    .compliance-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .compliance-caption {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      line-height: 1.1;
+      min-width: 42px;
+    }
+
+    .compliance-select {
+      flex: 1;
+      min-width: 0;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: #f9fafb;
+      color: var(--text-main);
+      font-size: 0.78rem;
+      padding: 0 9px;
+      outline: none;
+      transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+    }
+
+    .compliance-select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(45, 154, 74, 0.4);
+      background: #ffffff;
+    }
+
     .form-footer {
       display: flex;
       align-items: flex-end;
@@ -527,7 +577,7 @@
     </div>
     <div class="footer">
       <span>适用于物料箱 BOX ID / 物料箱单标签快速生成场景。</span>
-      <span class="copyright">版权所有 © Colin</span>
+      <span class="copyright">版权所有 © Colin · 微信：mayday_my5</span>
     </div>
   </main>
 
@@ -595,6 +645,8 @@
       textareaEl.classList.add('data-textarea');
       inputsWrapper.appendChild(clone);
     }
+
+    appendComplianceCard();
 
     // 初始化 VD 输入：读取本地存储并自动保存更新
     const savedVD = localStorage.getItem(VD_STORAGE_KEY);
@@ -709,8 +761,10 @@
         return;
       }
 
+      const compliance = getComplianceSelection();
+
       try {
-        await renderLabelImage(dataColumns);
+        await renderLabelImage(dataColumns, compliance);
         exportZipBtn.disabled = latestGeneratedLabels.length === 0;
       } catch (err) {
         console.error(err);
@@ -725,9 +779,11 @@
       message.hidden = false;
     }
 
-    async function renderLabelImage(columns) {
+    async function renderLabelImage(columns, compliance = { msd: '', rohs: '' }) {
       const [boxCol = [], pnCol = [], qtyCol = [], mpnCol = [], makerCol = [], fourLCol = [], descCol = []] = columns;
       const rowCount = boxCol.length;
+      const msdValue = (compliance?.msd || '').trim();
+      const rohsDisplay = mapRohsLabel(compliance?.rohs || '');
 
       results.innerHTML = '';
       latestGeneratedLabels = [];
@@ -751,14 +807,18 @@
         normal: 12 * SCALE_Y,
         vd: 10.5 * SCALE_Y,
         small: 10.5 * SCALE_Y,
-        desc: 6.8 * SCALE_Y
+        desc: 6.8 * SCALE_Y,
+        msd: 8.4 * SCALE_Y,
+        rohs: 9.2 * SCALE_Y
       };
 
       const fonts = {
         normal: `${fontSizes.normal}px Arial, sans-serif`,
         vd: `${fontSizes.vd}px Arial, sans-serif`,
         small: `${fontSizes.small}px Arial, sans-serif`,
-        desc: `700 ${fontSizes.desc}px "PingFang SC", "Microsoft YaHei", "Arial Unicode MS", Arial, sans-serif`
+        desc: `700 ${fontSizes.desc}px "PingFang SC", "Microsoft YaHei", "Arial Unicode MS", Arial, sans-serif`,
+        msd: `${fontSizes.msd}px Arial, sans-serif`,
+        rohs: `700 ${fontSizes.rohs}px "Arial Black", Arial, sans-serif`
       };
 
       const rules = [
@@ -772,6 +832,8 @@
         boxText: { x: 1.41, y: 38.9 },
         pnText: { x: 1.88, y: 94.2 },
         qtyText: { x: 1.9, y: 126.77 },
+        msd: { rightX: 231.2, y: 126.3 },
+        rohs: { rightX: 231.2, y: 145.8 },
         mpnText: { x: 1.9, y: 185.3 },
         desc: { x: 1.88, maxW: 160.0, gapAbove: 1.2, gapBelow: 0.9 },
         maker: { x: 2.29, y: 249.98 },
@@ -884,6 +946,24 @@
         ictx.font = fonts.normal;
         ictx.fillText(`[Q]QTY:${qtyRaw}`, pxX(layout.qtyText.x), pxY(layout.qtyText.y));
 
+        if (msdValue) {
+          ictx.font = fonts.msd;
+          ictx.textAlign = 'right';
+          ictx.textBaseline = 'alphabetic';
+          ictx.fillText(`MSD: ${msdValue}`, pxX(layout.msd.rightX), pxY(layout.msd.y));
+          ictx.textAlign = 'left';
+        }
+
+        if (rohsDisplay) {
+          ictx.fillStyle = '#231815';
+          ictx.font = fonts.rohs;
+          ictx.textAlign = 'right';
+          ictx.textBaseline = 'alphabetic';
+          ictx.fillText(rohsDisplay, pxX(layout.rohs.rightX), pxY(layout.rohs.y));
+          ictx.textAlign = 'left';
+          ictx.textBaseline = 'alphabetic';
+        }
+
         // 区域 4：MPN(QVL) 条码 + 文本
         const mpnBarcode = await makeBarcode(mpnCode);
         ictx.drawImage(
@@ -980,6 +1060,48 @@
     function deriveVD(boxRaw) {
       const digits = boxRaw.replace(/\D/g, '');
       return digits.slice(0, 6) || boxRaw.slice(0, 6) || '';
+    }
+
+    function appendComplianceCard() {
+      const card = document.createElement('div');
+      card.className = 'compliance-card';
+      card.innerHTML = `
+        <div class="compliance-title">MSD / RoHS 等级（批次统一）</div>
+        <div class="compliance-row">
+          <label class="compliance-caption" for="msdLevelSelect">MSD</label>
+          <select id="msdLevelSelect" class="compliance-select" name="msdLevel">
+            <option value="">不显示</option>
+            <option value="0">MSD:0</option>
+            <option value="2">MSD:2</option>
+            <option value="3">MSD:3</option>
+            <option value="5">MSD:5</option>
+          </select>
+        </div>
+        <div class="compliance-row">
+          <label class="compliance-caption" for="rohsLevelSelect">RoHS</label>
+          <select id="rohsLevelSelect" class="compliance-select" name="rohsLevel">
+            <option value="">不显示</option>
+            <option value="rohs">RoHS</option>
+            <option value="non-rohs">Non-RoHS</option>
+            <option value="rohs-exempt">RoHS Exempt</option>
+          </select>
+        </div>
+      `;
+      inputsWrapper.appendChild(card);
+    }
+
+    function getComplianceSelection() {
+      return {
+        msd: form.querySelector('#msdLevelSelect')?.value || '',
+        rohs: form.querySelector('#rohsLevelSelect')?.value || ''
+      };
+    }
+
+    function mapRohsLabel(level) {
+      if (level === 'rohs') return 'ROHS';
+      if (level === 'non-rohs') return 'NON-ROHS';
+      if (level === 'rohs-exempt') return 'EXEMPT';
+      return '';
     }
 
     function makeBarcode(text) {

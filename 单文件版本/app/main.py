@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import datetime as dt
+import io
+import logging
+import os
+import re
+import sys
+import threading
+import time
+import webbrowser
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from flask import Flask, Response, abort, jsonify, request, send_file
+from werkzeug.serving import make_server
+
+from app.label_services import (
+    _parse_size,
+    _pick_first,
+    _to_int,
+    generate_code128_png,
+    generate_qrcode_png,
+)
+
+LOGGER = logging.getLogger("qrcode-tool")
+
+FRONTEND_TEMPLATE_FILES = [
+    Path("app/templates/index.html"),
+    Path("templates/index.html"),
+]
+
+PREFERRED_HTML_FILES = [
+    "双击运行直接使用.html",
+    "index_v3.0.html",
+    "index_v2.0.html",
+    "index_v1.0.html",
+]
+
+HTML_REWRITES = (
+    (re.compile(r"https://bwipjs-api\.metafloor\.com/\?"), "/api/barcode?"),
+    (re.compile(r"https://api\.qrserver\.com/v1/create-qr-code/\?"), "/api/qrcode?"),
+)
+
+
+def project_root() -> Path:
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        return Path(bundle_root).resolve()
+    return Path(__file__).resolve().parent.parent
+
+
+def default_frontend_file() -> Path:
+    root = project_root()
+    for rel in FRONTEND_TEMPLATE_FILES:
+        candidate = root / rel
+        if candidate.is_file():
+            return candidate
+
+    files = available_html_files()
+    if files:
+        return files[0]
+    raise FileNotFoundError("No HTML frontend file found in the project root.")
+
+
+def available_html_files() -> list[Path]:
+    root = project_root()
+    found = [root / name for name in PREFERRED_HTML_FILES if (root / name).is_file()]
+    if found:
+        return found
+    return sorted(root.glob("*.html"))
+
+
+def _rewrite_frontend_html(text: str) -> str:
+    rewritten = text
+    for pattern, replacement in HTML_REWRITES:
+        rewritten = pattern.sub(replacement, rewritten)
+    return rewritten
+
+
+def _render_html_file(path: Path) -> Response:
+    html = path.read_text(encoding="utf-8")
+    html = _rewrite_frontend_html(html)
+    return Response(html, mimetype="text/html; charset=utf-8")
+
+
+def _json_or_form_payload() -> dict[str, Any]:
+    payload: dict[str, Any] = {}
+    payload.update(request.args.to_dict(flat=True))
+    payload.update(request.form.to_dict(flat=True))
+
+    json_body = request.get_json(silent=True)
+    if isinstance(json_body, dict):
+        payload.update(json_body)
+    return payload
+
+
+def _decode_base64_data_url(data: str) -> bytes:
+    text = data.strip()
+    if not text:
+        return b""
+    if text.startswith("data:") and "," in text:
+        text = text.split(",", 1)[1]
+    text = text.strip()
+    if not text:
+        return b""
+    text += "=" * (-len(text) % 4)
+    try:
+        return base64.b64decode(text, validate=False)
+    except (ValueError, binascii.Error):
+        return b""
+
+
+def _safe_png_filename(name: str, index: int) -> str:
+    cleaned = re.sub(r"[^\w\-.()\u4e00-\u9fff]+", "_", name.strip())
+    cleaned = cleaned.strip("._ ")
+    if not cleaned:
+        cleaned = f"label-{index:03d}"
+    if not cleaned.lower().endswith(".png"):
+        cleaned = f"{cleaned}.png"
+    return cleaned
+
+
+def create_app() -> Flask:
+    app = Flask(__name__)
+    app.config["JSON_AS_ASCII"] = False
+
+    @app.get("/healthz")
+    def healthz() -> Response:
+        return jsonify({"ok": True})
+
+    @app.get("/")
+    def index() -> Response:
+        return _render_html_file(default_frontend_file())
+
+    @app.get("/<path:filename>")
+    def html_pages(filename: str) -> Response:
+        root = project_root()
+        candidate = root / filename
+        if candidate.is_file() and candidate.suffix.lower() == ".html":
+            return _render_html_file(candidate)
+        abort(404)
+
+    @app.route("/api/barcode", methods=["GET", "POST"])
+    def api_barcode() -> Response:
+        payload = _json_or_form_payload()
+        text = _pick_first(
+            payload.items(),
+            "text",
+            "data",
+            "value",
+            "code",
+            default="",
+        )
+        if not text:
+            return jsonify({"error": "missing barcode text"}), 400
+
+        scale = _to_int(payload.get("scale"), 8)
+        height = _to_int(payload.get("height"), 28)
+        include_text = str(payload.get("includetext", "false")).lower() in {"1", "true", "yes", "on"}
+
+        png = generate_code128_png(text, scale=scale, height=height, include_text=include_text)
+        return send_file(
+            io.BytesIO(png),
+            mimetype="image/png",
+            download_name="barcode.png",
+            max_age=0,
+            etag=False,
+        )
+
+    @app.route("/api/qrcode", methods=["GET", "POST"])
+    def api_qrcode() -> Response:
+        payload = _json_or_form_payload()
+        text = _pick_first(
+            payload.items(),
+            "data",
+            "text",
+            "value",
+            default="",
+        )
+        if not text:
+            return jsonify({"error": "missing qrcode data"}), 400
+
+        size = _parse_size(payload.get("size"), (300, 300))
+        border = _to_int(payload.get("margin", payload.get("border", 0)), 0)
+
+        png = generate_qrcode_png(text, size=size, border=border)
+        return send_file(
+            io.BytesIO(png),
+            mimetype="image/png",
+            download_name="qrcode.png",
+            max_age=0,
+            etag=False,
+        )
+
+    @app.post("/api/export-zip")
+    def api_export_zip() -> Response:
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "invalid JSON payload"}), 400
+
+        files = payload.get("files")
+        if not isinstance(files, list) or not files:
+            return jsonify({"error": "files must be a non-empty array"}), 400
+
+        zip_buffer = io.BytesIO()
+        seen_names: set[str] = set()
+        written = 0
+
+        with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, item in enumerate(files, start=1):
+                if not isinstance(item, dict):
+                    continue
+
+                raw_name = str(item.get("filename") or f"label-{idx:03d}.png")
+                filename = _safe_png_filename(raw_name, idx)
+                if filename in seen_names:
+                    stem = filename[:-4]
+                    suffix = 1
+                    while f"{stem}-{suffix}.png" in seen_names:
+                        suffix += 1
+                    filename = f"{stem}-{suffix}.png"
+
+                data_url = str(item.get("dataUrl") or item.get("image") or "")
+                image_bytes = _decode_base64_data_url(data_url)
+                if not image_bytes:
+                    continue
+
+                zf.writestr(filename, image_bytes)
+                seen_names.add(filename)
+                written += 1
+
+        if written == 0:
+            return jsonify({"error": "no valid PNG payload to export"}), 400
+
+        zip_buffer.seek(0)
+        zip_name = f"labels-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+        return send_file(
+            zip_buffer,
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name=zip_name,
+            max_age=0,
+            etag=False,
+        )
+
+    return app
+
+
+def _open_browser(url: str) -> None:
+    webbrowser.open_new_tab(url)
+
+
+def _serve_forever(server) -> None:
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+
+
+def run_server(
+    *,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    open_browser: bool = True,
+    gui: bool = False,
+) -> int:
+    app = create_app()
+    server = make_server(host, port, app)
+    actual_port = int(server.server_port)
+    url = f"http://{host}:{actual_port}/"
+
+    thread = threading.Thread(target=_serve_forever, args=(server,), daemon=True)
+    thread.start()
+
+    LOGGER.info("Serving QRCode app at %s", url)
+
+    if gui:
+        try:
+            import webview
+
+            webview.create_window("QRCode Label Tool", url)
+            webview.start(debug=False)
+            return 0
+        except Exception as exc:  # pragma: no cover - optional dependency
+            LOGGER.warning("pywebview unavailable, falling back to browser mode: %s", exc)
+
+    if open_browser:
+        _open_browser(url)
+
+    try:
+        while thread.is_alive():
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        LOGGER.info("Shutting down server")
+        server.shutdown()
+        thread.join(timeout=2.0)
+
+    return 0
+
+
+def build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Local QRCode / barcode server")
+    parser.add_argument("--host", default=os.environ.get("APP_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=_to_int(os.environ.get("APP_PORT"), 0))
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the browser")
+    parser.add_argument("--gui", action="store_true", help="Open the app in pywebview instead of the browser")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    parser = build_argument_parser()
+    args = parser.parse_args(argv)
+    return run_server(
+        host=args.host,
+        port=args.port,
+        open_browser=not args.no_browser,
+        gui=args.gui,
+    )
+
+
+if __name__ == "__main__":  # pragma: no cover - manual entrypoint
+    raise SystemExit(main())

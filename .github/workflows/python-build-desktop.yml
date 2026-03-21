@@ -1,0 +1,82 @@
+name: Build Python Desktop Packages
+
+on:
+  push:
+    branches:
+      - python
+    paths:
+      - '单文件版本/**'
+      - '.github/workflows/python-build-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows EXE
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: 单文件版本
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Build EXE
+        shell: cmd
+        run: build\\build_windows.bat
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QRCodeLabelTool-windows-exe
+          path: |
+            单文件版本/dist/QRCodeLabelTool.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS DMG
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: 单文件版本
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Build APP and DMG
+        run: bash build/build_macos.sh
+
+      - name: Package APP bundle
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent dist/QRCodeLabelTool.app dist/QRCodeLabelTool.app.zip
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: QRCodeLabelTool-macos
+          path: |
+            单文件版本/dist/QRCodeLabelTool.dmg
+            单文件版本/dist/QRCodeLabelTool.app.zip
+          if-no-files-found: error

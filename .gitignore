@@ -11,4 +11,8 @@ tmp
 *.pem
 .env
 .env.*
-
+!单文件版本/build/
+!单文件版本/build/build_windows.bat
+!单文件版本/build/build_macos.sh
+!单文件版本/build/icons/
+!单文件版本/build/icons/**

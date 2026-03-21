@@ -11,28 +11,52 @@ class FrontendTemplateTests(unittest.TestCase):
         app.config.update(TESTING=True)
         self.client = app.test_client()
 
-    def test_index_contains_compliance_options(self):
+    def _get_index_html(self):
         response = self.client.get('/')
         self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
+        data = response.get_data(as_text=True)
+        response.close()
+        return data
+
+    def _get_app_js(self):
+        response = self.client.get('/static/js/app.js')
+        self.assertEqual(response.status_code, 200)
+        data = response.get_data(as_text=True)
+        response.close()
+        return data
+
+    def _get_app_css(self):
+        response = self.client.get('/static/css/app.css')
+        self.assertEqual(response.status_code, 200)
+        data = response.get_data(as_text=True)
+        response.close()
+        return data
+
+    def test_index_uses_external_assets(self):
+        html = self._get_index_html()
+        self.assertIn('<link rel="stylesheet" href="/static/css/app.css">', html)
+        self.assertIn('<script src="/static/js/app.js" defer></script>', html)
+        self.assertNotIn('<style>', html)
+        self.assertNotIn('</style>', html)
+        self.assertNotIn('<script>', html)
+
+    def test_index_contains_compliance_options(self):
+        html = self._get_index_html()
+        js = self._get_app_js()
         self.assertIn('data-mode="box"', html)
         self.assertIn('data-mode="p2"', html)
-        self.assertIn('name="msdLevel"', html)
-        self.assertIn('name="rohsLevel"', html)
+        self.assertIn('name="msdLevel"', js)
+        self.assertIn('name="rohsLevel"', js)
         self.assertIn('id="shutdownAppBtn"', html)
 
     def test_index_contains_intro_panel_copy(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
+        html = self._get_index_html()
         self.assertIn('class="intro-panel"', html)
         self.assertIn('离线运行，不联网', html)
         self.assertIn('功能亮点', html)
 
     def test_shutdown_button_is_in_form_actions_and_export_in_results_header(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
+        html = self._get_index_html()
         form_html = html.split('<form id="codeForm">', 1)[1].split('</form>', 1)[0]
         self.assertIn('id="shutdownAppBtn"', form_html)
         self.assertIn('<span class="icon">⚠️</span>', form_html)
@@ -42,82 +66,70 @@ class FrontendTemplateTests(unittest.TestCase):
         )
 
     def test_compliance_caption_uses_span(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
-        self.assertNotIn('<label class="compliance-caption"', html)
-        self.assertIn('<span class="compliance-caption">RoHS</span>', html)
-        self.assertIn('<span class="compliance-caption">MSD</span>', html)
+        js = self._get_app_js()
+        self.assertNotIn('<label class="compliance-caption"', js)
+        self.assertIn('<span class="compliance-caption">RoHS</span>', js)
+        self.assertIn('<span class="compliance-caption">MSD</span>', js)
 
     def test_mode_tabs_do_not_use_global_primary_button_selector(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
-        self.assertNotIn('button:not(.btn-soft)', html)
+        html = self._get_index_html()
+        css = self._get_app_css()
+        self.assertNotIn('button:not(.btn-soft)', css)
         self.assertIn('class="btn-primary"', html)
 
     def test_intro_contact_removed_from_top_panel(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
+        html = self._get_index_html()
+        css = self._get_app_css()
         self.assertIn('class="intro-panel"', html)
         self.assertNotIn('微信 <code>mayday_my5</code>', html)
         self.assertNotIn('开发者支持', html)
-        self.assertIn('grid-template-columns: repeat(4, minmax(160px, 1fr));', html)
+        self.assertIn('grid-template-columns: repeat(4, minmax(160px, 1fr));', css)
 
     def test_card_pill_is_truncated_but_copy_uses_full_payload(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
-        self.assertIn('const shortText = shortenCodeDisplay(pillText);', html)
-        self.assertIn("pill.dataset.fullCode = pillText;", html)
-        self.assertIn("copyToClipboard(pill.dataset.fullCode || pillText)", html)
+        js = self._get_app_js()
+        self.assertIn('const shortText = shortenCodeDisplay(pillText);', js)
+        self.assertIn("pill.dataset.fullCode = pillText;", js)
+        self.assertIn("copyToClipboard(pill.dataset.fullCode || pillText)", js)
 
     def test_export_uses_chunked_session_upload(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
-        self.assertIn("const EXPORT_CHUNK_SIZE = 30;", html)
-        self.assertIn("'/api/export-zip/session/start'", html)
-        self.assertIn("`/api/export-zip/session/${encodeURIComponent(sessionId)}/append`", html)
-        self.assertIn("`/api/export-zip/session/${encodeURIComponent(sessionId)}/finish`", html)
-        self.assertIn("const chunkForm = new FormData();", html)
-        self.assertNotIn("files: latestGeneratedLabels.map(item => ({", html)
+        js = self._get_app_js()
+        self.assertIn("const EXPORT_CHUNK_SIZE = 30;", js)
+        self.assertIn("'/api/export-zip/session/start'", js)
+        self.assertIn("`/api/export-zip/session/${encodeURIComponent(sessionId)}/append`", js)
+        self.assertIn("`/api/export-zip/session/${encodeURIComponent(sessionId)}/finish`", js)
+        self.assertIn("const chunkForm = new FormData();", js)
+        self.assertNotIn("files: latestGeneratedLabels.map(item => ({", js)
 
     def test_preview_limit_and_summary_marker_exist(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
-        self.assertIn("const MAX_PREVIEW_CARDS = 40;", html)
+        html = self._get_index_html()
+        js = self._get_app_js()
+        self.assertIn("const MAX_PREVIEW_CARDS = 40;", js)
         self.assertIn("id=\"previewSummary\" class=\"preview-summary\" hidden", html)
-        self.assertIn("updatePreviewSummary(rowCount);", html)
+        self.assertIn("updatePreviewSummary(rowCount);", js)
+        self.assertIn("为保证浏览器流畅，默认仅显示前", js)
+        self.assertIn("点击“一键导出 ZIP”将全部", js)
 
     def test_generation_estimate_ui_marker_exists(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
+        html = self._get_index_html()
+        js = self._get_app_js()
         self.assertIn("id=\"estimateText\" class=\"estimate-text\"", html)
-        self.assertIn("function updateEstimateText()", html)
-        self.assertIn("function formatEstimateDuration(seconds)", html)
+        self.assertIn("function updateEstimateText()", js)
+        self.assertIn("function formatEstimateDuration(seconds)", js)
 
     def test_p2_coo_and_ref_have_same_vertical_spacing_as_maker_to_coo(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
-        self.assertIn('cooText: { x: 104.0, y: 170.9 }', html)
-        self.assertIn('refText: { x: 104.0, y: 184.4 }', html)
+        js = self._get_app_js()
+        self.assertIn('cooText: { x: 104.0, y: 170.9 }', js)
+        self.assertIn('refText: { x: 104.0, y: 184.4 }', js)
 
     def test_p2_qr_payload_contains_maker_segment(self):
-        response = self.client.get('/')
-        self.assertEqual(response.status_code, 200)
-        html = response.get_data(as_text=True)
+        js = self._get_app_js()
         self.assertIn(
             "const makerQrPayload = `M${makerBase.toUpperCase().replace(/\\s+/g, '')}`;",
-            html,
+            js,
         )
         self.assertIn(
             "const qrPayloadParts = [sCode, pCode, mpnCode, dateCode, lotCode, qtyCode, makerQrPayload, cooCode, refCode];",
-            html,
+            js,
         )
 
     def test_shutdown_endpoint_without_controller_returns_503(self):

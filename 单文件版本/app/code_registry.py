@@ -49,6 +49,27 @@ def build_serial_value(prefix: str, number: int, width: int) -> str:
     return f"{prefix}{number:0{width}d}"
 
 
+def _normalize_chain_prefix(prefix: Any, vendor_code: Any, date_code: Any) -> str:
+    serial_prefix = _normalize_text(prefix)
+    vendor = _normalize_text(vendor_code)
+    date = _normalize_text(date_code)
+    full_prefix = f"{vendor}{date}"
+    if full_prefix and serial_prefix.startswith(full_prefix):
+        return serial_prefix[len(full_prefix) :]
+    return serial_prefix
+
+
+def _chain_prefix_candidates(serial_prefix: Any, vendor_code: Any, date_code: Any) -> list[str]:
+    vendor = _normalize_text(vendor_code)
+    date = _normalize_text(date_code)
+    normalized_prefix = _normalize_chain_prefix(serial_prefix, vendor, date)
+    full_prefix = f"{vendor}{date}"
+    candidates = {normalized_prefix}
+    if full_prefix:
+        candidates.add(f"{full_prefix}{normalized_prefix}")
+    return sorted(candidates)
+
+
 def default_registry_path() -> Path:
     system = platform.system().lower()
     if system == "windows":
@@ -118,18 +139,20 @@ class CodeRegistry:
         serial_prefix: str,
         serial_width: int,
     ) -> tuple[str, tuple[Any, ...]]:
+        prefix_candidates = _chain_prefix_candidates(serial_prefix, vendor_code, date_code)
+        placeholders = ",".join("?" for _ in prefix_candidates)
         query = (
             "WHERE label_type = ? "
             "AND COALESCE(vendor_code, '') = ? "
             "AND COALESCE(date_code, '') = ? "
-            "AND COALESCE(serial_prefix, '') = ? "
+            f"AND COALESCE(serial_prefix, '') IN ({placeholders}) "
             "AND COALESCE(serial_width, 0) = ?"
         )
         params: tuple[Any, ...] = (
             label_type,
             vendor_code,
             date_code,
-            serial_prefix,
+            *prefix_candidates,
             int(serial_width),
         )
         return query, params
@@ -157,7 +180,8 @@ class CodeRegistry:
             ).fetchone()
         if row is None:
             return None
-        return str(row["serial_prefix"] or ""), int(row["serial_width"] or 0)
+        normalized_prefix = _normalize_chain_prefix(row["serial_prefix"], vendor_code, date_code)
+        return normalized_prefix, int(row["serial_width"] or 0)
 
     def get_last_number(
         self,
@@ -191,6 +215,102 @@ class CodeRegistry:
         if max_serial is None:
             return None
         return int(max_serial)
+
+    def list_batches(self, label_type: Any, *, limit: int = 30) -> list[dict[str, Any]]:
+        label = normalize_label_type(label_type)
+        safe_limit = max(1, min(200, _to_positive_int(limit, default=30)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    batch_id,
+                    MAX(created_at) AS created_at,
+                    COUNT(*) AS row_count,
+                    COALESCE(MAX(vendor_code), '') AS vendor_code,
+                    COALESCE(MAX(date_code), '') AS date_code,
+                    COALESCE(MAX(serial_prefix), '') AS serial_prefix,
+                    COALESCE(MAX(serial_width), 0) AS serial_width,
+                    MIN(serial_number) AS min_serial,
+                    MAX(serial_number) AS max_serial,
+                    MIN(full_code) AS first_code,
+                    MAX(full_code) AS last_code,
+                    MAX(id) AS last_id
+                FROM code_registry
+                WHERE label_type = ?
+                GROUP BY batch_id
+                ORDER BY last_id DESC
+                LIMIT ?
+                """,
+                (label, safe_limit),
+            ).fetchall()
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            items.append(
+                {
+                    "batchId": str(row["batch_id"] or ""),
+                    "labelType": label,
+                    "createdAt": str(row["created_at"] or ""),
+                    "rowCount": int(row["row_count"] or 0),
+                    "vendorCode": str(row["vendor_code"] or ""),
+                    "dateCode": str(row["date_code"] or ""),
+                    "serialPrefix": str(row["serial_prefix"] or ""),
+                    "serialWidth": int(row["serial_width"] or 0),
+                    "minSerial": int(row["min_serial"]) if row["min_serial"] is not None else None,
+                    "maxSerial": int(row["max_serial"]) if row["max_serial"] is not None else None,
+                    "firstCode": str(row["first_code"] or ""),
+                    "lastCode": str(row["last_code"] or ""),
+                }
+            )
+        return items
+
+    def delete_batch(self, label_type: Any, batch_id: Any) -> int:
+        label = normalize_label_type(label_type)
+        batch = _normalize_text(batch_id)
+        if not batch:
+            raise ValueError("batchId 不能为空。")
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                DELETE FROM code_registry
+                WHERE label_type = ?
+                  AND batch_id = ?
+                """,
+                (label, batch),
+            )
+        return int(cursor.rowcount or 0)
+
+    def clear_chain(
+        self,
+        label_type: Any,
+        *,
+        vendor_code: Any = "",
+        date_code: Any = "",
+        seed_serial: Any = "",
+    ) -> int:
+        label = normalize_label_type(label_type)
+        vendor = _normalize_text(vendor_code)
+        date = _normalize_text(date_code)
+        seed = _normalize_text(seed_serial)
+        if not seed:
+            raise ValueError("seedSerial 不能为空。")
+        serial_prefix, _, serial_width = parse_serial_tail(seed)
+        query, params = self._chain_filter(
+            label_type=label,
+            vendor_code=vendor,
+            date_code=date,
+            serial_prefix=serial_prefix,
+            serial_width=serial_width,
+        )
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"""
+                DELETE FROM code_registry
+                {query}
+                """,
+                params,
+            )
+        return int(cursor.rowcount or 0)
 
     def preview_sequence(
         self,
@@ -346,12 +466,18 @@ class CodeRegistry:
             serial_width = meta.get("serialWidth", meta.get("width"))
 
             if serial_prefix is None or serial_number is None or serial_width is None:
+                parse_target = code
+                vendor_date = f"{vendor}{date}"
+                if vendor_date and parse_target.startswith(vendor_date):
+                    parse_target = parse_target[len(vendor_date) :]
                 try:
-                    serial_prefix, serial_number, serial_width = parse_serial_tail(code)
+                    serial_prefix, serial_number, serial_width = parse_serial_tail(parse_target)
                 except ValueError:
                     serial_prefix = None
                     serial_number = None
                     serial_width = None
+            else:
+                serial_prefix = _normalize_chain_prefix(serial_prefix, vendor, date)
 
             rows.append(
                 (

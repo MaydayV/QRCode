@@ -12,7 +12,10 @@
     const seedSerialWrapper = document.getElementById('seedSerialWrapper');
     const seedSerialInput = document.getElementById('seedSerialInput');
     const resetSequenceBtn = document.getElementById('resetSequenceBtn');
+    const viewHistoryBtn = document.getElementById('viewHistoryBtn');
+    const clearChainBtn = document.getElementById('clearChainBtn');
     const sequenceConflictPanel = document.getElementById('sequenceConflictPanel');
+    const sequenceHistoryPanel = document.getElementById('sequenceHistoryPanel');
     const form = document.getElementById('codeForm');
     const message = document.getElementById('message');
     const results = document.getElementById('results');
@@ -39,6 +42,7 @@
     const SEQUENCE_VENDOR_STORAGE_KEY = 'shared-sequence-vendor-code';
     const SEQUENCE_DATE_STORAGE_KEY = 'shared-sequence-date-code';
     const SEQUENCE_SEED_STORAGE_KEY = 'shared-sequence-seed-serial';
+    const VENDOR_CODE_MAX_LENGTH = 6;
     const HEARTBEAT_INTERVAL_MS = 15000;
     const POLICY_TIMEOUT_SECONDS = 30;
     const MAX_PREVIEW_CARDS = 40;
@@ -285,6 +289,7 @@
       message.hidden = true;
       message.textContent = '';
       clearSequenceConflictPanel();
+      hideSequenceHistoryPanel();
       results.innerHTML = '';
       clearGeneratedLabels();
       updatePreviewSummary(0);
@@ -458,7 +463,7 @@
       if (vendorCodeInput) {
         vendorCodeInput.value = sequenceState.vendorCode;
         vendorCodeInput.addEventListener('input', () => {
-          const nextValue = sanitizeDigits(vendorCodeInput.value, 5);
+          const nextValue = sanitizeDigits(vendorCodeInput.value, VENDOR_CODE_MAX_LENGTH);
           if (vendorCodeInput.value !== nextValue) {
             vendorCodeInput.value = nextValue;
           }
@@ -500,7 +505,6 @@
           }
           sequenceState.seedSerial = nextValue;
           localStorage.setItem(SEQUENCE_SEED_STORAGE_KEY, nextValue);
-          scheduleRuleSequencePreview();
         });
       }
 
@@ -508,11 +512,35 @@
         resetSequenceBtn.addEventListener('click', () => {
           sequenceState.forceNewChain[activeMode] = true;
           sequenceState.activeChainKey[activeMode] = '';
+          sequenceState.preview[activeMode].clear();
           syncSequenceModeUi();
-          if (sequenceState.mode === SEQUENCE_MODE_RULE) {
-            scheduleRuleSequencePreview();
-          }
+          sequenceState.seedSerial = sanitizeSeedSerial(seedSerialInput?.value || '');
+          localStorage.setItem(SEQUENCE_SEED_STORAGE_KEY, sequenceState.seedSerial);
+          hideSequenceHistoryPanel();
           seedSerialInput?.focus();
+        });
+      }
+
+      if (viewHistoryBtn) {
+        viewHistoryBtn.addEventListener('click', async () => {
+          await toggleSequenceHistoryPanel();
+        });
+      }
+
+      if (clearChainBtn) {
+        clearChainBtn.addEventListener('click', async () => {
+          await clearCurrentSequenceChain();
+        });
+      }
+
+      if (sequenceHistoryPanel) {
+        sequenceHistoryPanel.addEventListener('click', async event => {
+          const target = event.target instanceof HTMLElement ? event.target : null;
+          const deleteBtn = target?.closest('[data-action="delete-batch"]');
+          if (!deleteBtn) return;
+          const batchId = String(deleteBtn.getAttribute('data-batch-id') || '').trim();
+          if (!batchId) return;
+          await deleteHistoryBatch(batchId);
         });
       }
     }
@@ -568,7 +596,7 @@
       const entry = sequenceState.preview[mode].get(chainKey) || sequenceState.history[mode].get(chainKey);
       if (!entry) return null;
 
-      const vendorCode = sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5);
+      const vendorCode = sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, VENDOR_CODE_MAX_LENGTH);
       const dateCode = sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4);
       if (entry.vendorCode && vendorCode && entry.vendorCode !== vendorCode) return null;
       if (entry.dateCode && dateCode && entry.dateCode !== dateCode) return null;
@@ -663,7 +691,7 @@
     function getSharedSequenceConfig() {
       return {
         mode: getSequenceMode(),
-        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5),
+        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, VENDOR_CODE_MAX_LENGTH),
         dateCode: sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4),
         seedSerial: sanitizeSeedSerial(seedSerialInput?.value || sequenceState.seedSerial)
       };
@@ -718,7 +746,7 @@
       const payload = {
         labelType: mode,
         mode: getSequenceMode(),
-        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5),
+        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, VENDOR_CODE_MAX_LENGTH),
         dateCode: sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4),
         seedSerial: sanitizeSeedSerial(seedSerialInput?.value || sequenceState.seedSerial),
         rowCount,
@@ -753,7 +781,7 @@
       const payload = {
         labelType: mode,
         sourceMode: getSequenceMode(),
-        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5),
+        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, VENDOR_CODE_MAX_LENGTH),
         dateCode: sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4),
         seedSerial: sanitizeSeedSerial(seedSerialInput?.value || sequenceState.seedSerial),
         rowCount,
@@ -796,7 +824,7 @@
       const lines = items.map(item => {
         const rowText = Number.isFinite(Number(item.row)) ? `第 ${Number(item.row)} 行` : '第 ? 行';
         const codeText = item.code ? `<span class="sequence-conflict-row-code">${escapeHtml(item.code)}</span>` : '';
-        const reasonText = escapeHtml(item.reason || item.message || '发生冲突');
+        const reasonText = escapeHtml(humanizeConflictReason(item.reason || item.message || '发生冲突'));
         return `<li>${rowText}${codeText ? `：${codeText}` : ''}，${reasonText}</li>`;
       });
 
@@ -811,6 +839,156 @@
       if (!sequenceConflictPanel) return;
       sequenceConflictPanel.hidden = true;
       sequenceConflictPanel.innerHTML = '';
+    }
+
+    function hideSequenceHistoryPanel() {
+      if (!sequenceHistoryPanel) return;
+      sequenceHistoryPanel.hidden = true;
+      sequenceHistoryPanel.innerHTML = '';
+    }
+
+    async function toggleSequenceHistoryPanel() {
+      if (!sequenceHistoryPanel) return;
+      if (!sequenceHistoryPanel.hidden) {
+        hideSequenceHistoryPanel();
+        return;
+      }
+      await refreshSequenceHistoryPanel();
+    }
+
+    async function refreshSequenceHistoryPanel() {
+      if (!sequenceHistoryPanel) return;
+      try {
+        const payload = await fetchSequenceHistory(activeMode);
+        renderSequenceHistoryItems(payload.items || []);
+      } catch (err) {
+        console.error(err);
+        showError(err.message || '历史记录加载失败，请稍后重试。');
+      }
+    }
+
+    async function fetchSequenceHistory(mode, limit = 30) {
+      const response = await fetch(
+        `/api/code/history?labelType=${encodeURIComponent(mode)}&limit=${encodeURIComponent(String(limit))}`,
+        { method: 'GET' }
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload?.ok === false) {
+        throw new Error(payload?.error || '历史记录加载失败，请稍后重试。');
+      }
+      return payload;
+    }
+
+    function renderSequenceHistoryItems(items) {
+      if (!sequenceHistoryPanel) return;
+      const list = Array.isArray(items) ? items : [];
+      if (!list.length) {
+        sequenceHistoryPanel.innerHTML = `
+          <div class="history-title">历史记录</div>
+          <div class="history-empty">当前标签类型暂无历史批次。</div>
+        `;
+        sequenceHistoryPanel.hidden = false;
+        return;
+      }
+
+      const rows = list.map(item => {
+        const batchId = escapeHtml(item.batchId || '');
+        const createdAt = escapeHtml(item.createdAt || '-');
+        const rowCount = Number(item.rowCount || 0);
+        const vendor = escapeHtml(item.vendorCode || '-');
+        const date = escapeHtml(item.dateCode || '-');
+        const prefix = escapeHtml(item.serialPrefix || '');
+        const width = Number(item.serialWidth || 0);
+        const firstCode = escapeHtml(item.firstCode || '');
+        const chainTag = `${vendor}/${date}${prefix ? `/${prefix}` : ''}${width ? `(${width})` : ''}`;
+        return `
+          <article class="history-item">
+            <div class="history-item-main">
+              <div class="history-item-row">
+                <strong>${createdAt}</strong>
+                <span>共 ${rowCount} 条</span>
+                <span class="history-pill">${escapeHtml(chainTag)}</span>
+              </div>
+              <div class="history-item-row">
+                <span>Batch: <code>${batchId}</code></span>
+                ${firstCode ? `<span>首条: <span class="history-pill">${firstCode}</span></span>` : ''}
+              </div>
+            </div>
+            <button type="button" data-action="delete-batch" data-batch-id="${batchId}">删除</button>
+          </article>
+        `;
+      }).join('');
+
+      sequenceHistoryPanel.innerHTML = `
+        <div class="history-title">历史记录（${list.length} 批）</div>
+        <div class="history-list">${rows}</div>
+      `;
+      sequenceHistoryPanel.hidden = false;
+    }
+
+    async function deleteHistoryBatch(batchId) {
+      const yes = window.confirm(`确认删除该批次历史记录？\n${batchId}`);
+      if (!yes) return;
+      try {
+        const { response, payload } = await postJson('/api/code/history/delete-batch', {
+          labelType: activeMode,
+          batchId
+        });
+        if (!response.ok || payload?.ok === false) {
+          throw new Error(payload?.error || '删除历史记录失败，请稍后重试。');
+        }
+        sequenceState.preview[activeMode].clear();
+        sequenceState.history[activeMode].clear();
+        sequenceState.activeChainKey[activeMode] = '';
+        sequenceState.forceNewChain[activeMode] = true;
+        syncSequenceModeUi();
+        await refreshSequenceHistoryPanel();
+      } catch (err) {
+        console.error(err);
+        showError(err.message || '删除历史记录失败，请稍后重试。');
+      }
+    }
+
+    async function clearCurrentSequenceChain() {
+      const sharedConfig = getSharedSequenceConfig();
+      if (!sharedConfig.seedSerial) {
+        showError('请先填写 Seed Serial，再清除当前链。');
+        seedSerialInput?.focus();
+        return;
+      }
+      if (!sharedConfig.vendorCode || sharedConfig.vendorCode.length > VENDOR_CODE_MAX_LENGTH) {
+        showError(`Vendor Code 必须是 1-${VENDOR_CODE_MAX_LENGTH} 位数字。`);
+        vendorCodeInput?.focus();
+        return;
+      }
+      if (!sharedConfig.dateCode || sharedConfig.dateCode.length !== 4) {
+        showError('Date Code 必须是 4 位数字。');
+        dateCodeInput?.focus();
+        return;
+      }
+
+      const yes = window.confirm('确认清除当前 Vendor + Date + Seed 对应的历史流水记录？');
+      if (!yes) return;
+      try {
+        const { response, payload } = await postJson('/api/code/history/clear-chain', {
+          labelType: activeMode,
+          vendorCode: sharedConfig.vendorCode,
+          dateCode: sharedConfig.dateCode,
+          seedSerial: sharedConfig.seedSerial
+        });
+        if (!response.ok || payload?.ok === false) {
+          throw new Error(payload?.error || '清除当前链失败，请稍后重试。');
+        }
+        sequenceState.preview[activeMode].clear();
+        sequenceState.history[activeMode].clear();
+        sequenceState.activeChainKey[activeMode] = '';
+        sequenceState.forceNewChain[activeMode] = true;
+        syncSequenceModeUi();
+        hideSequenceHistoryPanel();
+      } catch (err) {
+        console.error(err);
+        showError(err.message || '清除当前链失败，请稍后重试。');
+      }
     }
 
     function getSequenceConflictReasons(mode, columns, rowCount, modeDef) {
@@ -948,7 +1126,7 @@
       const suffix = forceNewChain ? `#${Date.now().toString(36)}` : '';
       return [
         mode,
-        sanitizeDigits(sharedConfig?.vendorCode || '', 5),
+        sanitizeDigits(sharedConfig?.vendorCode || '', VENDOR_CODE_MAX_LENGTH),
         sanitizeDigits(sharedConfig?.dateCode || '', 4),
         seedMeta?.prefix || '',
         seedMeta?.width || 0,
@@ -958,10 +1136,10 @@
     }
 
     function buildLocalSequencePreview(mode, rowCount, sharedConfig, silent = false) {
-      const vendorCode = sanitizeDigits(sharedConfig.vendorCode || '', 5);
+      const vendorCode = sanitizeDigits(sharedConfig.vendorCode || '', VENDOR_CODE_MAX_LENGTH);
       const dateCode = sanitizeDigits(sharedConfig.dateCode || '', 4);
-      if (!vendorCode || vendorCode.length !== 5) {
-        return { ok: false, error: silent ? '' : 'Vendor Code 必须是 5 位数字。' };
+      if (!vendorCode || vendorCode.length > VENDOR_CODE_MAX_LENGTH) {
+        return { ok: false, error: silent ? '' : `Vendor Code 必须是 1-${VENDOR_CODE_MAX_LENGTH} 位数字。` };
       }
       if (!dateCode || dateCode.length !== 4) {
         return { ok: false, error: silent ? '' : 'Date Code 必须是 4 位数字。' };
@@ -1532,12 +1710,20 @@
       if (!item) return null;
       const row = Number(item.row || item.index || item.line || 0);
       const code = String(item.code || item.value || item.serial || '').trim();
-      const reason = String(item.reason || item.message || item.detail || '发生冲突').trim();
+      const reason = humanizeConflictReason(String(item.reason || item.message || item.detail || '发生冲突').trim());
       return {
         row: Number.isFinite(row) && row > 0 ? row : undefined,
         code,
         reason
       };
+    }
+
+    function humanizeConflictReason(reason) {
+      const key = String(reason || '').trim();
+      if (!key) return '发生冲突';
+      if (key === 'duplicate-in-history') return '与历史记录重复';
+      if (key === 'duplicate-in-batch') return '与本次输入重复';
+      return key;
     }
 
     function sanitizeDigits(value, maxLength) {
@@ -1679,6 +1865,7 @@
       message.hidden = true;
       message.textContent = '';
       clearSequenceConflictPanel();
+      hideSequenceHistoryPanel();
       results.innerHTML = '';
       clearGeneratedLabels();
       updatePreviewSummary(0);
@@ -1824,6 +2011,7 @@
       saveActiveModeState();
       updateEstimateText();
       results.innerHTML = '';
+      hideSequenceHistoryPanel();
       clearGeneratedLabels();
       updateExportButtonsState();
       resetPdfExportProgress();
@@ -1986,7 +2174,7 @@
         const descRaw = (descCol[i] || '').trim();
         const fourLValue = fourLRaw.toUpperCase();
         const fourLCode = fourLValue ? `4L${fourLValue}` : '';
-        const vdFixed = sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5);
+        const vdFixed = sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, VENDOR_CODE_MAX_LENGTH);
 
         if (!boxRaw || !pnRaw || !qtyRaw || !mpnRaw) {
           showError(`第 ${i + 1} 行缺少必填项（BOX ID / P/N / QTY / MPN）。`);

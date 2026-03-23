@@ -75,7 +75,7 @@
       <div id="sharedSequencePanel" class="shared-sequence-panel">
         <label class="shared-sequence-field" for="vendorCodeInput">
           <strong>Vendor Code</strong>
-          <input id="vendorCodeInput" type="text" inputmode="numeric" maxlength="5" placeholder="5 位数字" autocomplete="off">
+          <input id="vendorCodeInput" type="text" inputmode="numeric" maxlength="6" placeholder="最多 6 位数字" autocomplete="off">
         </label>
         <label class="shared-sequence-field" for="dateCodeInput">
           <strong>Date Code</strong>
@@ -93,6 +93,8 @@
           <input id="seedSerialInput" type="text" placeholder="首个流水号" autocomplete="off">
         </label>
         <button type="button" id="resetSequenceBtn" class="btn-soft shared-sequence-reset">重置为新流水</button>
+        <button type="button" id="viewHistoryBtn" class="btn-soft shared-sequence-reset">历史记录</button>
+        <button type="button" id="clearChainBtn" class="btn-soft shared-sequence-reset">清除当前链</button>
       </div>
       <div class="import-tools">
         <button type="button" id="importDataBtn" class="btn-soft import-btn">
@@ -125,6 +127,7 @@
     </form>
     <div id="message" class="error" hidden></div>
     <div id="sequenceConflictPanel" class="sequence-conflict-panel" hidden></div>
+    <div id="sequenceHistoryPanel" class="sequence-history-panel" hidden></div>
 
     <section id="exportProgress" class="export-progress" hidden aria-live="polite" aria-atomic="true">
       <div class="export-progress-header">

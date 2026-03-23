@@ -4,7 +4,7 @@ import re
 import unittest
 from pathlib import Path
 
-from app.pdf_export import build_a4_pdf, build_a4_pdf_from_paths
+from app.pdf_export import build_a4_pdf, build_a4_pdf_from_paths, should_rotate_image_for_layout
 
 
 _BASE_PNG = base64.b64decode(
@@ -51,6 +51,11 @@ class ExportPdfA4Tests(unittest.TestCase):
         self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
         self.assertIn(b"%%EOF", pdf_bytes)
         self.assertEqual(len(re.findall(rb"/Type /Page(?!s)", pdf_bytes)), 2)
+
+    def test_should_rotate_image_for_layout_rotates_only_box_portrait(self):
+        self.assertTrue(should_rotate_image_for_layout("box", image_width=1700, image_height=2368))
+        self.assertFalse(should_rotate_image_for_layout("box", image_width=3200, image_height=2300))
+        self.assertFalse(should_rotate_image_for_layout("p2", image_width=1700, image_height=2368))
 
 
 if __name__ == "__main__":

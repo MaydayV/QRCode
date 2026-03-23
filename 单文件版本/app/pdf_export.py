@@ -111,16 +111,105 @@ def _draw_images(
         cell_x = left_margin + col * layout.cell_width_pt
         cell_y = bottom_margin + (layout.rows - 1 - row) * layout.cell_height_pt
         reader = reader_factory(image)
-        canvas_obj.drawImage(
+        image_width_pt, image_height_pt = _safe_reader_size(reader, layout.cell_width_pt, layout.cell_height_pt)
+        if should_rotate_image_for_layout(layout.mode, image_width=image_width_pt, image_height=image_height_pt):
+            _draw_rotated_fit(
+                canvas_obj,
+                reader,
+                cell_x=cell_x,
+                cell_y=cell_y,
+                cell_width=layout.cell_width_pt,
+                cell_height=layout.cell_height_pt,
+                image_width=image_width_pt,
+                image_height=image_height_pt,
+            )
+            continue
+        _draw_fit(
+            canvas_obj,
             reader,
-            cell_x,
-            cell_y,
-            width=layout.cell_width_pt,
-            height=layout.cell_height_pt,
-            preserveAspectRatio=True,
-            anchor="c",
-            mask="auto",
+            cell_x=cell_x,
+            cell_y=cell_y,
+            cell_width=layout.cell_width_pt,
+            cell_height=layout.cell_height_pt,
+            image_width=image_width_pt,
+            image_height=image_height_pt,
         )
+
+
+def _safe_reader_size(reader: Any, fallback_width: float, fallback_height: float) -> tuple[float, float]:
+    try:
+        width, height = reader.getSize()
+        width_value = float(width)
+        height_value = float(height)
+        if width_value > 0 and height_value > 0:
+            return width_value, height_value
+    except Exception:
+        pass
+    return float(fallback_width), float(fallback_height)
+
+
+def should_rotate_image_for_layout(mode: str, *, image_width: float, image_height: float) -> bool:
+    if str(mode or "").strip().lower() != "box":
+        return False
+    return float(image_height) > float(image_width)
+
+
+def _draw_fit(
+    canvas_obj: canvas.Canvas,
+    reader: Any,
+    *,
+    cell_x: float,
+    cell_y: float,
+    cell_width: float,
+    cell_height: float,
+    image_width: float,
+    image_height: float,
+) -> None:
+    scale = min(cell_width / image_width, cell_height / image_height)
+    draw_width = image_width * scale
+    draw_height = image_height * scale
+    draw_x = cell_x + (cell_width - draw_width) / 2.0
+    draw_y = cell_y + (cell_height - draw_height) / 2.0
+    canvas_obj.drawImage(
+        reader,
+        draw_x,
+        draw_y,
+        width=draw_width,
+        height=draw_height,
+        preserveAspectRatio=False,
+        mask="auto",
+    )
+
+
+def _draw_rotated_fit(
+    canvas_obj: canvas.Canvas,
+    reader: Any,
+    *,
+    cell_x: float,
+    cell_y: float,
+    cell_width: float,
+    cell_height: float,
+    image_width: float,
+    image_height: float,
+) -> None:
+    scale = min(cell_width / image_height, cell_height / image_width)
+    draw_width = image_width * scale
+    draw_height = image_height * scale
+    center_x = cell_x + cell_width / 2.0
+    center_y = cell_y + cell_height / 2.0
+    canvas_obj.saveState()
+    canvas_obj.translate(center_x, center_y)
+    canvas_obj.rotate(90)
+    canvas_obj.drawImage(
+        reader,
+        -draw_width / 2.0,
+        -draw_height / 2.0,
+        width=draw_width,
+        height=draw_height,
+        preserveAspectRatio=False,
+        mask="auto",
+    )
+    canvas_obj.restoreState()
 
 
 def _apply_metadata(canvas_obj: canvas.Canvas, options: Mapping[str, Any]) -> None:
@@ -218,4 +307,5 @@ __all__ = [
     "PDFExportError",
     "build_a4_pdf",
     "build_a4_pdf_from_paths",
+    "should_rotate_image_for_layout",
 ]

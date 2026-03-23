@@ -638,6 +638,44 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
 
         return jsonify(result)
 
+    @app.get("/api/code/history")
+    def api_code_history() -> Response:
+        payload = _json_or_form_payload()
+        label_type = payload.get("labelType")
+        limit = max(1, min(200, _to_int(payload.get("limit"), 30)))
+        try:
+            registry = _code_registry_for_app(app)
+            items = registry.list_batches(label_type, limit=limit)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "labelType": str(label_type or "").lower(), "items": items})
+
+    @app.post("/api/code/history/delete-batch")
+    def api_code_history_delete_batch() -> Response:
+        payload = _json_payload()
+        batch_id = payload.get("batchId", "")
+        try:
+            registry = _code_registry_for_app(app)
+            deleted = registry.delete_batch(payload.get("labelType"), batch_id)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "deleted": deleted, "batchId": str(batch_id or "")})
+
+    @app.post("/api/code/history/clear-chain")
+    def api_code_history_clear_chain() -> Response:
+        payload = _json_payload()
+        try:
+            registry = _code_registry_for_app(app)
+            deleted = registry.clear_chain(
+                payload.get("labelType"),
+                vendor_code=payload.get("vendorCode", ""),
+                date_code=payload.get("dateCode", ""),
+                seed_serial=payload.get("seedSerial", ""),
+            )
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": True, "deleted": deleted})
+
     @app.route("/api/barcode", methods=["GET", "POST"])
     def api_barcode() -> Response:
         payload = _json_or_form_payload()

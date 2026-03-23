@@ -502,6 +502,12 @@
       align-self: center;
     }
 
+    #viewHistoryBtn,
+    #clearChainBtn {
+      padding: 0 12px;
+      font-size: 0.78rem;
+    }
+
     .sequence-conflict-panel {
       padding: 10px 12px;
       border-radius: 12px;
@@ -537,6 +543,97 @@
       background: rgba(255, 255, 255, 0.72);
       border-radius: 999px;
       padding: 0 6px;
+    }
+
+    .sequence-history-panel {
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid #c8d9ff;
+      background: linear-gradient(145deg, #f7fbff 0%, #eef4ff 100%);
+      color: #39527c;
+      font-size: 0.82rem;
+      line-height: 1.45;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .sequence-history-panel .history-title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: #244a9b;
+    }
+
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .history-empty {
+      font-size: 0.78rem;
+      color: #5a6f93;
+      padding: 4px 1px 2px;
+    }
+
+    .history-item {
+      border-radius: 10px;
+      border: 1px solid #d7e3ff;
+      background: #ffffff;
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .history-item-main {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .history-item-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      color: #4a5d82;
+      font-size: 0.76rem;
+      line-height: 1.3;
+    }
+
+    .history-pill {
+      border-radius: 999px;
+      border: 1px solid #d6e3ff;
+      background: #f4f8ff;
+      padding: 1px 7px;
+      font-size: 0.72rem;
+      color: #335ea8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .history-item button {
+      flex: 0 0 auto;
+      height: 30px;
+      padding: 0 12px;
+      font-size: 0.76rem;
+      border-radius: 999px;
+      border: 1px solid #f0c7c7;
+      background: linear-gradient(135deg, #fff8f8 0%, #ffecec 100%);
+      color: #a63d3d;
+      cursor: pointer;
+      font-weight: 650;
+    }
+
+    .history-item button:hover {
+      filter: brightness(0.99);
     }
 
     .import-btn {

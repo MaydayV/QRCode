@@ -2931,6 +2931,7 @@
         normalized = normalized.normalize('NFKC');
       }
       return normalized
+        .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
         .replace(/[–—−‐‑]/g, '-')
         .replace(/[“”]/g, '"')
         .replace(/[‘’]/g, "'");

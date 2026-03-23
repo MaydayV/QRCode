@@ -75,6 +75,11 @@ class CodeApiTests(unittest.TestCase):
         self.assertIsInstance(payload, dict)
         self.assertIn('error', payload)
 
+    def test_barcode_endpoint_strips_zero_width_characters(self):
+        response = self.client.get('/api/barcode?text=1P%E2%80%8C0402WGF1742TCE&scale=8&height=28')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content_type, 'image/png')
+
     def test_commit_batch_endpoint_rejects_duplicate_history(self):
         response = self.client.post(
             '/api/code/commit-batch',

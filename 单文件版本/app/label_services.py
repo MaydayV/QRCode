@@ -23,6 +23,11 @@ _CODE128_PUNCT_REPLACEMENTS = str.maketrans(
 def normalize_code128_text(text: str) -> str:
     normalized = unicodedata.normalize("NFKC", str(text or ""))
     normalized = normalized.translate(_CODE128_PUNCT_REPLACEMENTS)
+    normalized = "".join(
+        ch
+        for ch in normalized
+        if unicodedata.category(ch) not in {"Cc", "Cf", "Cs", "Co", "Cn"}
+    )
     return normalized.strip()
 
 

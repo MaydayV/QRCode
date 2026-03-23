@@ -163,6 +163,8 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn('/api/code/preview-sequence', js)
         self.assertIn('/api/code/check-conflicts', js)
         self.assertIn('/api/code/commit-batch', js)
+        self.assertIn('SEQUENCE_HISTORY_PAGE_SIZE = 10', js)
+        self.assertIn('renderHistoryPagination(', js)
         self.assertIn('function commitManualBatch(', js)
         self.assertIn('sourceMode: SEQUENCE_MODE_MANUAL', js)
         self.assertIn('/api/export-pdf-a4', js)

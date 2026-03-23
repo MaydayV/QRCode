@@ -216,10 +216,27 @@ class CodeRegistry:
             return None
         return int(max_serial)
 
-    def list_batches(self, label_type: Any, *, limit: int = 30) -> list[dict[str, Any]]:
+    def list_batches(
+        self,
+        label_type: Any,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> dict[str, Any]:
         label = normalize_label_type(label_type)
-        safe_limit = max(1, min(200, _to_positive_int(limit, default=30)))
+        safe_page_size = max(1, min(10, _to_positive_int(page_size, default=10)))
+        safe_page = max(1, _to_positive_int(page, default=1))
+        offset = (safe_page - 1) * safe_page_size
         with self._connect() as conn:
+            count_row = conn.execute(
+                """
+                SELECT COUNT(DISTINCT batch_id) AS total
+                FROM code_registry
+                WHERE label_type = ?
+                """,
+                (label,),
+            ).fetchone()
+            total = int(count_row["total"] or 0) if count_row else 0
             rows = conn.execute(
                 """
                 SELECT
@@ -239,9 +256,9 @@ class CodeRegistry:
                 WHERE label_type = ?
                 GROUP BY batch_id
                 ORDER BY last_id DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (label, safe_limit),
+                (label, safe_page_size, offset),
             ).fetchall()
 
         items: list[dict[str, Any]] = []
@@ -262,7 +279,16 @@ class CodeRegistry:
                     "lastCode": str(row["last_code"] or ""),
                 }
             )
-        return items
+        total_pages = (total + safe_page_size - 1) // safe_page_size if total > 0 else 0
+        return {
+            "items": items,
+            "total": total,
+            "page": safe_page,
+            "pageSize": safe_page_size,
+            "totalPages": total_pages,
+            "hasPrev": safe_page > 1 and total_pages > 0,
+            "hasNext": safe_page < total_pages,
+        }
 
     def delete_batch(self, label_type: Any, batch_id: Any) -> int:
         label = normalize_label_type(label_type)

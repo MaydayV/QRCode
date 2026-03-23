@@ -167,33 +167,49 @@ class CodeApiTests(unittest.TestCase):
             self.assertTrue(second_pdf.startswith(b'%PDF-'))
 
     def test_code_history_can_list_and_delete_batch(self):
-        commit = self.client.post(
-            '/api/code/commit-batch',
-            json={
-                'labelType': 'box',
-                'vendorCode': '195262',
-                'dateCode': '5130',
-                'sourceMode': 'rule',
-                'codes': ['1952625130BOX0001', '1952625130BOX0002'],
-            },
-        )
-        self.assertEqual(commit.status_code, 200)
-        batch_id = commit.get_json()['batchId']
+        batch_id = ''
+        for idx in range(12):
+            commit = self.client.post(
+                '/api/code/commit-batch',
+                json={
+                    'labelType': 'box',
+                    'vendorCode': '195262',
+                    'dateCode': '5130',
+                    'sourceMode': 'rule',
+                    'codes': [f'1952625130BOX{idx + 1:04d}'],
+                },
+            )
+            self.assertEqual(commit.status_code, 200)
+            if idx == 0:
+                batch_id = commit.get_json()['batchId']
 
-        history_response = self.client.get('/api/code/history?labelType=box&limit=20')
+        history_response = self.client.get('/api/code/history?labelType=box&page=1&pageSize=10')
         self.assertEqual(history_response.status_code, 200)
         history_payload = history_response.get_json()
         self.assertTrue(history_payload['ok'])
-        self.assertTrue(any(item['batchId'] == batch_id for item in history_payload['items']))
+        self.assertEqual(history_payload['page'], 1)
+        self.assertEqual(history_payload['pageSize'], 10)
+        self.assertEqual(history_payload['total'], 12)
+        self.assertEqual(history_payload['totalPages'], 2)
+        self.assertEqual(len(history_payload['items']), 10)
+        self.assertTrue(history_payload['hasNext'])
+        self.assertFalse(history_payload['hasPrev'])
+
+        page2 = self.client.get('/api/code/history?labelType=box&page=2&pageSize=10').get_json()
+        self.assertEqual(page2['page'], 2)
+        self.assertEqual(len(page2['items']), 2)
+        self.assertFalse(page2['hasNext'])
+        self.assertTrue(page2['hasPrev'])
+        self.assertTrue(any(item['batchId'] == batch_id for item in page2['items']))
 
         delete_response = self.client.post(
             '/api/code/history/delete-batch',
             json={'labelType': 'box', 'batchId': batch_id},
         )
         self.assertEqual(delete_response.status_code, 200)
-        self.assertEqual(delete_response.get_json()['deleted'], 2)
+        self.assertEqual(delete_response.get_json()['deleted'], 1)
 
-        history_after = self.client.get('/api/code/history?labelType=box&limit=20').get_json()
+        history_after = self.client.get('/api/code/history?labelType=box&page=1&pageSize=10').get_json()
         self.assertFalse(any(item['batchId'] == batch_id for item in history_after['items']))
 
     def test_code_history_can_clear_current_chain_by_seed_serial(self):

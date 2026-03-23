@@ -642,13 +642,14 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
     def api_code_history() -> Response:
         payload = _json_or_form_payload()
         label_type = payload.get("labelType")
-        limit = max(1, min(200, _to_int(payload.get("limit"), 30)))
+        page = max(1, _to_int(payload.get("page"), 1))
+        page_size = max(1, min(10, _to_int(payload.get("pageSize"), _to_int(payload.get("limit"), 10))))
         try:
             registry = _code_registry_for_app(app)
-            items = registry.list_batches(label_type, limit=limit)
+            result = registry.list_batches(label_type, page=page, page_size=page_size)
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
-        return jsonify({"ok": True, "labelType": str(label_type or "").lower(), "items": items})
+        return jsonify({"ok": True, "labelType": str(label_type or "").lower(), **result})
 
     @app.post("/api/code/history/delete-batch")
     def api_code_history_delete_batch() -> Response:

@@ -43,6 +43,7 @@
     const SEQUENCE_DATE_STORAGE_KEY = 'shared-sequence-date-code';
     const SEQUENCE_SEED_STORAGE_KEY = 'shared-sequence-seed-serial';
     const VENDOR_CODE_MAX_LENGTH = 6;
+    const SEQUENCE_HISTORY_PAGE_SIZE = 10;
     const HEARTBEAT_INTERVAL_MS = 15000;
     const POLICY_TIMEOUT_SECONDS = 30;
     const MAX_PREVIEW_CARDS = 40;
@@ -134,6 +135,10 @@
       history: {
         [MODE_BOX]: new Map(),
         [MODE_P2]: new Map()
+      },
+      historyPage: {
+        [MODE_BOX]: 1,
+        [MODE_P2]: 1
       }
     };
 
@@ -560,6 +565,18 @@
       if (sequenceHistoryPanel) {
         sequenceHistoryPanel.addEventListener('click', async event => {
           const target = event.target instanceof HTMLElement ? event.target : null;
+          const prevBtn = target?.closest('[data-action="history-prev"]');
+          if (prevBtn) {
+            const current = Number(sequenceState.historyPage[activeMode] || 1);
+            await refreshSequenceHistoryPanel({ page: Math.max(1, current - 1) });
+            return;
+          }
+          const nextBtn = target?.closest('[data-action="history-next"]');
+          if (nextBtn) {
+            const current = Number(sequenceState.historyPage[activeMode] || 1);
+            await refreshSequenceHistoryPanel({ page: Math.max(1, current + 1) });
+            return;
+          }
           const deleteBtn = target?.closest('[data-action="delete-batch"]');
           if (!deleteBtn) return;
           const batchId = String(deleteBtn.getAttribute('data-batch-id') || '').trim();
@@ -959,20 +976,26 @@
       await refreshSequenceHistoryPanel();
     }
 
-    async function refreshSequenceHistoryPanel() {
+    async function refreshSequenceHistoryPanel({ page } = {}) {
       if (!sequenceHistoryPanel) return;
       try {
-        const payload = await fetchSequenceHistory(activeMode);
-        renderSequenceHistoryItems(payload.items || []);
+        let currentPage = Number(page || sequenceState.historyPage[activeMode] || 1);
+        currentPage = Number.isFinite(currentPage) && currentPage > 0 ? Math.floor(currentPage) : 1;
+        let payload = await fetchSequenceHistory(activeMode, currentPage, SEQUENCE_HISTORY_PAGE_SIZE);
+        if (payload.totalPages > 0 && currentPage > payload.totalPages) {
+          payload = await fetchSequenceHistory(activeMode, payload.totalPages, SEQUENCE_HISTORY_PAGE_SIZE);
+        }
+        sequenceState.historyPage[activeMode] = Number(payload.page || 1);
+        renderSequenceHistoryItems(payload.items || [], payload);
       } catch (err) {
         console.error(err);
         showError(err.message || '历史记录加载失败，请稍后重试。');
       }
     }
 
-    async function fetchSequenceHistory(mode, limit = 30) {
+    async function fetchSequenceHistory(mode, page = 1, pageSize = SEQUENCE_HISTORY_PAGE_SIZE) {
       const response = await fetch(
-        `/api/code/history?labelType=${encodeURIComponent(mode)}&limit=${encodeURIComponent(String(limit))}`,
+        `/api/code/history?labelType=${encodeURIComponent(mode)}&page=${encodeURIComponent(String(page))}&pageSize=${encodeURIComponent(String(pageSize))}`,
         { method: 'GET' }
       );
       const payload = await response.json().catch(() => ({}));
@@ -982,13 +1005,21 @@
       return payload;
     }
 
-    function renderSequenceHistoryItems(items) {
+    function renderSequenceHistoryItems(items, pagination = {}) {
       if (!sequenceHistoryPanel) return;
       const list = Array.isArray(items) ? items : [];
       if (!list.length) {
         sequenceHistoryPanel.innerHTML = `
           <div class="history-title">历史记录</div>
           <div class="history-empty">当前标签类型暂无历史批次。</div>
+          ${renderHistoryPagination({
+            page: Number(pagination.page || sequenceState.historyPage[activeMode] || 1),
+            pageSize: Number(pagination.pageSize || SEQUENCE_HISTORY_PAGE_SIZE),
+            total: Number(pagination.total || 0),
+            totalPages: Number(pagination.totalPages || 0),
+            hasPrev: false,
+            hasNext: false
+          })}
         `;
         sequenceHistoryPanel.hidden = false;
         return;
@@ -1023,10 +1054,29 @@
       }).join('');
 
       sequenceHistoryPanel.innerHTML = `
-        <div class="history-title">历史记录（${list.length} 批）</div>
+        <div class="history-title">历史记录（本页 ${list.length} 批）</div>
         <div class="history-list">${rows}</div>
+        ${renderHistoryPagination(pagination)}
       `;
       sequenceHistoryPanel.hidden = false;
+    }
+
+    function renderHistoryPagination(pagination = {}) {
+      const page = Number(pagination.page || 1);
+      const totalPages = Number(pagination.totalPages || 0);
+      const total = Number(pagination.total || 0);
+      const hasPrev = Boolean(pagination.hasPrev);
+      const hasNext = Boolean(pagination.hasNext);
+      const pageText = totalPages > 0 ? `${page}/${totalPages}` : `${page}/1`;
+      return `
+        <div class="history-pagination">
+          <div class="history-pagination-meta">共 ${total} 批 · 第 ${pageText} 页</div>
+          <div class="history-pagination-actions">
+            <button type="button" class="history-page-btn" data-action="history-prev" ${hasPrev ? '' : 'disabled'}>上一页</button>
+            <button type="button" class="history-page-btn" data-action="history-next" ${hasNext ? '' : 'disabled'}>下一页</button>
+          </div>
+        </div>
+      `;
     }
 
     async function deleteHistoryBatch(batchId) {

@@ -636,6 +636,43 @@
       filter: brightness(0.99);
     }
 
+    .history-pagination {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 2px;
+      border-top: 1px dashed #d6e3ff;
+    }
+
+    .history-pagination-meta {
+      font-size: 0.75rem;
+      color: #5a6f93;
+    }
+
+    .history-pagination-actions {
+      display: inline-flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .history-page-btn {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid #cfe0ff;
+      background: linear-gradient(135deg, #ffffff 0%, #edf4ff 100%);
+      color: #2d4f94;
+      font-size: 0.74rem;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    .history-page-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
     .import-btn {
       padding: 7px 13px;
       font-size: 0.82rem;

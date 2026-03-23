@@ -338,9 +338,10 @@
         textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
       }
 
-      const dataColumns = textareas.map(area =>
+      const rawColumns = textareas.map(area =>
         area.value.split(/\r?\n/).map(line => line.trim()).filter(line => line.length)
       );
+      const dataColumns = normalizeColumnsForBarcode(modeDef, rawColumns);
 
       const firstRequiredIndex = modeDef.fields.findIndex(field => field.required);
       const firstRequiredColumn = dataColumns[firstRequiredIndex] || [];
@@ -2922,6 +2923,34 @@
       return '';
     }
 
+    function normalizeBarcodeText(text) {
+      const source = String(text ?? '').trim();
+      if (!source) return '';
+      let normalized = source;
+      if (typeof normalized.normalize === 'function') {
+        normalized = normalized.normalize('NFKC');
+      }
+      return normalized
+        .replace(/[–—−‐‑]/g, '-')
+        .replace(/[“”]/g, '"')
+        .replace(/[‘’]/g, "'");
+    }
+
+    function shouldNormalizeBarcodeField(fieldKey) {
+      return ['box', 'pn', 'qty', 'mpn', 's', 'p', 'date', 'lot'].includes(String(fieldKey || '').toLowerCase());
+    }
+
+    function normalizeColumnsForBarcode(modeDef, columns) {
+      const fields = Array.isArray(modeDef?.fields) ? modeDef.fields : [];
+      return fields.map((field, index) => {
+        const values = Array.isArray(columns?.[index]) ? columns[index] : [];
+        if (!shouldNormalizeBarcodeField(field?.key)) {
+          return values.map(value => String(value ?? '').trim());
+        }
+        return values.map(value => normalizeBarcodeText(value));
+      });
+    }
+
     function stripCodePrefix(text, prefix) {
       const source = (text || '').trim();
       if (!source) return '';
@@ -2937,7 +2966,8 @@
     function makeBarcode(text, options = {}) {
       const scale = Number.isFinite(options.scale) ? options.scale : 8;
       const height = Number.isFinite(options.height) ? options.height : 28;
-      const src = `/api/barcode?text=${encodeURIComponent(text)}&scale=${scale}&height=${height}`;
+      const source = normalizeBarcodeText(text);
+      const src = `/api/barcode?text=${encodeURIComponent(source)}&scale=${scale}&height=${height}`;
       return loadImage(src);
     }
 

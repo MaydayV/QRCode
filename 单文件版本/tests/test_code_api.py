@@ -63,6 +63,18 @@ class CodeApiTests(unittest.TestCase):
         self.assertFalse(payload['ok'])
         self.assertIn('seedSerial', payload['error'])
 
+    def test_barcode_endpoint_normalizes_fullwidth_ascii(self):
+        response = self.client.get('/api/barcode?text=PA．01．002．0041&scale=8&height=28')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content_type, 'image/png')
+
+    def test_barcode_endpoint_returns_400_for_unsupported_characters(self):
+        response = self.client.get('/api/barcode?text=P测试123&scale=8&height=28')
+        self.assertEqual(response.status_code, 400)
+        payload = response.get_json()
+        self.assertIsInstance(payload, dict)
+        self.assertIn('error', payload)
+
     def test_commit_batch_endpoint_rejects_duplicate_history(self):
         response = self.client.post(
             '/api/code/commit-batch',

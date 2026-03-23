@@ -73,36 +73,40 @@
         <button type="button" class="mode-tab" data-mode="p2">P2 label</button>
       </div>
       <div id="sharedSequencePanel" class="shared-sequence-panel">
-        <label class="shared-sequence-field" for="vendorCodeInput">
-          <strong>Vendor Code</strong>
-          <input id="vendorCodeInput" type="text" inputmode="numeric" maxlength="6" placeholder="最多 6 位数字" autocomplete="off">
-        </label>
-        <label class="shared-sequence-field" for="dateCodeInput">
-          <strong>Date Code</strong>
-          <input id="dateCodeInput" type="text" inputmode="numeric" maxlength="4" placeholder="4 位数字" autocomplete="off">
-        </label>
-        <label class="shared-sequence-field" for="sequenceModeSelect">
-          <strong>模式</strong>
-          <select id="sequenceModeSelect">
-            <option value="manual">手动模式</option>
-            <option value="rule">规则模式</option>
-          </select>
-        </label>
-        <label id="seedSerialWrapper" class="shared-sequence-field shared-sequence-seed" for="seedSerialInput">
-          <strong>Seed Serial</strong>
-          <input id="seedSerialInput" type="text" placeholder="首个流水号" autocomplete="off">
-        </label>
-        <button type="button" id="resetSequenceBtn" class="btn-soft shared-sequence-reset">重置为新流水</button>
-        <button type="button" id="viewHistoryBtn" class="btn-soft shared-sequence-reset">历史记录</button>
-        <button type="button" id="clearChainBtn" class="btn-soft shared-sequence-reset">清除当前链</button>
-      </div>
-      <div class="import-tools">
-        <button type="button" id="importDataBtn" class="btn-soft import-btn">
-          <span class="icon">📥</span>
-          导入 Excel/CSV
-        </button>
-        <button type="button" id="importTemplateLink" class="import-template-link">下载示例模板（CSV）</button>
-        <input id="importFileInput" type="file" accept='.xlsx,.xls,.xlsm,.csv' hidden>
+        <div class="shared-sequence-row shared-sequence-row-top">
+          <label class="shared-sequence-field" for="vendorCodeInput">
+            <strong>Vendor Code</strong>
+            <input id="vendorCodeInput" type="text" inputmode="numeric" maxlength="6" placeholder="最多 6 位数字" autocomplete="off">
+          </label>
+          <label class="shared-sequence-field" for="dateCodeInput">
+            <strong>Date Code</strong>
+            <input id="dateCodeInput" type="text" inputmode="numeric" maxlength="4" placeholder="4 位数字" autocomplete="off">
+          </label>
+          <label id="seedSerialWrapper" class="shared-sequence-field shared-sequence-seed" for="seedSerialInput">
+            <strong>Seed Serial</strong>
+            <input id="seedSerialInput" type="text" placeholder="首个流水号" autocomplete="off">
+          </label>
+        </div>
+        <div class="shared-sequence-row shared-sequence-row-bottom">
+          <label class="shared-sequence-field shared-sequence-mode" for="sequenceModeSelect">
+            <strong>模式</strong>
+            <select id="sequenceModeSelect">
+              <option value="manual">手动模式</option>
+              <option value="rule">规则模式</option>
+            </select>
+          </label>
+          <button type="button" id="resetSequenceBtn" class="btn-soft shared-sequence-reset">重置为新流水</button>
+          <button type="button" id="viewHistoryBtn" class="btn-soft shared-sequence-reset">历史记录</button>
+          <button type="button" id="clearChainBtn" class="btn-soft shared-sequence-reset">清除当前链</button>
+          <div class="import-tools import-tools-inline">
+            <button type="button" id="importDataBtn" class="btn-soft import-btn">
+              <span class="icon">📥</span>
+              导入 Excel/CSV
+            </button>
+            <button type="button" id="importTemplateLink" class="import-template-link">下载示例模板（CSV）</button>
+            <input id="importFileInput" type="file" accept='.xlsx,.xls,.xlsm,.csv' hidden>
+          </div>
+        </div>
       </div>
     </div>
 

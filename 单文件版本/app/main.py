@@ -695,7 +695,10 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
         height = _to_int(payload.get("height"), 28)
         include_text = str(payload.get("includetext", "false")).lower() in {"1", "true", "yes", "on"}
 
-        png = generate_code128_png(text, scale=scale, height=height, include_text=include_text)
+        try:
+            png = generate_code128_png(text, scale=scale, height=height, include_text=include_text)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
         return send_file(
             io.BytesIO(png),
             mimetype="image/png",

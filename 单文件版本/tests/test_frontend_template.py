@@ -156,6 +156,9 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn('重置为新流水', html)
         self.assertIn('id="sequenceConflictPanel"', html)
         self.assertIn('id="exportPdfBtn"', html)
+        self.assertIn('class="shared-sequence-row shared-sequence-row-top"', html)
+        self.assertIn('class="shared-sequence-row shared-sequence-row-bottom"', html)
+        self.assertIn('class="import-tools import-tools-inline"', html)
         self.assertIn('previewSequenceAllocation(', js)
         self.assertIn('checkSequenceConflicts(', js)
         self.assertIn('commitSequenceBatch(', js)
@@ -169,6 +172,7 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn('sourceMode: SEQUENCE_MODE_MANUAL', js)
         self.assertIn('/api/export-pdf-a4', js)
         self.assertIn('.shared-sequence-panel', css)
+        self.assertIn('.shared-sequence-row', css)
         self.assertIn('applyRuleModeDerivedColumns(modeDef, textareas)', js)
         self.assertIn('.field-hidden-by-rule', css)
 

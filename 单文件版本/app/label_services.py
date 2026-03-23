@@ -1,7 +1,29 @@
 from __future__ import annotations
 
 import io
+import unicodedata
 from typing import Iterable, Tuple
+
+
+_CODE128_PUNCT_REPLACEMENTS = str.maketrans(
+    {
+        "–": "-",
+        "—": "-",
+        "−": "-",
+        "‐": "-",
+        "‑": "-",
+        "“": '"',
+        "”": '"',
+        "‘": "'",
+        "’": "'",
+    }
+)
+
+
+def normalize_code128_text(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    normalized = normalized.translate(_CODE128_PUNCT_REPLACEMENTS)
+    return normalized.strip()
 
 
 def _require_dependency(package_name: str, exc: Exception) -> RuntimeError:
@@ -61,6 +83,7 @@ def generate_code128_png(
     stay compatible with the current frontend's bwipjs-style query arguments.
     """
 
+    text = normalize_code128_text(text)
     if not text:
         raise ValueError("barcode text is required")
 
@@ -72,7 +95,13 @@ def generate_code128_png(
 
     writer = ImageWriter()
     barcode_cls = get_barcode_class("code128")
-    barcode = barcode_cls(text, writer=writer)
+    try:
+        barcode = barcode_cls(text, writer=writer)
+    except Exception as exc:
+        detail = str(exc) or "包含不支持字符"
+        if "not valid for Code 128" in detail:
+            detail = detail.split(":", 1)[-1].strip()
+        raise ValueError(f"条码内容包含不支持字符：{detail}") from exc
 
     output = io.BytesIO()
     writer_options = {
@@ -152,6 +181,7 @@ def generate_qrcode_png(
 __all__ = [
     "generate_code128_png",
     "generate_qrcode_png",
+    "normalize_code128_text",
     "_parse_size",
     "_pick_first",
     "_to_int",

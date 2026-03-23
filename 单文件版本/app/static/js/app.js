@@ -2191,7 +2191,7 @@
 
         const vdText = vdFixed || deriveVD(boxRaw);
         const makerName = makerRaw || 'MAKER';
-        const cooText = fourLCode || 'N/A';
+        const cooText = fourLValue || 'N/A';
 
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');

@@ -197,6 +197,11 @@ class FrontendTemplateTests(unittest.TestCase):
             js,
         )
 
+    def test_box_coo_display_uses_raw_value_but_qr_uses_prefixed_code(self):
+        js = self._get_app_js()
+        self.assertIn("const fourLCode = fourLValue ? `4L${fourLValue}` : '';", js)
+        self.assertIn("const cooText = fourLValue || 'N/A';", js)
+
     def test_shutdown_endpoint_without_controller_returns_503(self):
         response = self.client.post('/api/shutdown')
         self.assertEqual(response.status_code, 503)

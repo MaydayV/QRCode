@@ -163,8 +163,12 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn('/api/code/preview-sequence', js)
         self.assertIn('/api/code/check-conflicts', js)
         self.assertIn('/api/code/commit-batch', js)
+        self.assertIn('function commitManualBatch(', js)
+        self.assertIn('sourceMode: SEQUENCE_MODE_MANUAL', js)
         self.assertIn('/api/export-pdf-a4', js)
         self.assertIn('.shared-sequence-panel', css)
+        self.assertIn('applyRuleModeDerivedColumns(modeDef, textareas)', js)
+        self.assertIn('.field-hidden-by-rule', css)
 
     def test_index_contains_startup_policy_modal(self):
         html = self._get_index_html()

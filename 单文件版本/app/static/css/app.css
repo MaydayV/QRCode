@@ -795,6 +795,10 @@
       background: #fffafa;
     }
 
+    .field-hidden-by-rule {
+      display: none !important;
+    }
+
     textarea::placeholder {
       color: rgba(107, 114, 128, 0.8);
     }

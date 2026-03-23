@@ -327,6 +327,10 @@
           return;
         }
         textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
+        if (!applyRuleModeDerivedColumns(modeDef, textareas)) {
+          return;
+        }
+        textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
       }
 
       const dataColumns = textareas.map(area =>
@@ -393,18 +397,19 @@
       modeState[activeMode].compliance = compliance;
 
       try {
-        if (getSequenceMode() === SEQUENCE_MODE_RULE) {
-          const conflictResult = await checkSequenceConflicts({
-            mode: activeMode,
-            columns: dataColumns,
-            rowCount,
-            modeDef
-          });
-          if (!conflictResult.ok) {
-            renderSequenceConflicts(conflictResult.conflicts || []);
-            return;
-          }
+        const conflictResult = await checkSequenceConflicts({
+          mode: activeMode,
+          columns: dataColumns,
+          rowCount,
+          modeDef
+        });
+        if (!conflictResult.ok) {
+          showError('检测到重复编码，请根据下方冲突明细修改后再生成。');
+          renderSequenceConflicts(conflictResult.conflicts || []);
+          return;
+        }
 
+        if (getSequenceMode() === SEQUENCE_MODE_RULE) {
           const commitResult = await commitSequenceBatch({
             mode: activeMode,
             columns: dataColumns,
@@ -412,7 +417,26 @@
             modeDef
           });
           if (!commitResult.ok) {
+            if (Array.isArray(commitResult.conflicts) && commitResult.conflicts.length) {
+              showError('检测到重复编码，请根据下方冲突明细修改后再生成。');
+              renderSequenceConflicts(commitResult.conflicts);
+              return;
+            }
             throw new Error(commitResult.error || '规则流水提交失败，请稍后重试。');
+          }
+        } else {
+          const manualCommitResult = await commitManualBatch({
+            mode: activeMode,
+            columns: dataColumns,
+            rowCount
+          });
+          if (!manualCommitResult.ok) {
+            if (Array.isArray(manualCommitResult.conflicts) && manualCommitResult.conflicts.length) {
+              showError('检测到重复编码，请根据下方冲突明细修改后再生成。');
+              renderSequenceConflicts(manualCommitResult.conflicts);
+              return;
+            }
+            throw new Error(manualCommitResult.error || '手动模式编码提交失败，请稍后重试。');
           }
         }
 
@@ -582,6 +606,7 @@
     }
 
     function updateActiveModeTextareaReadonly() {
+      syncDerivedFieldVisibility();
       const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
       textareas.forEach((textarea, index) => {
         const shouldReadOnly = getSequenceMode() === SEQUENCE_MODE_RULE && index === 0;
@@ -633,6 +658,50 @@
         .split(/\r?\n/)
         .map(line => line.trim())
         .filter(Boolean).length;
+    }
+
+    function syncDerivedFieldVisibility() {
+      const modeDef = modeDefs[activeMode];
+      if (!modeDef) return;
+      const isRuleMode = getSequenceMode() === SEQUENCE_MODE_RULE;
+      const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
+      modeDef.fields.forEach((field, index) => {
+        const textarea = textareas[index];
+        const card = textarea?.parentElement;
+        if (!textarea || !card) return;
+        const shouldHide = activeMode === MODE_P2 && isRuleMode && field.key === 'date';
+        card.classList.toggle('field-hidden-by-rule', shouldHide);
+      });
+    }
+
+    function applyRuleModeDerivedColumns(modeDef, textareas) {
+      if (getSequenceMode() !== SEQUENCE_MODE_RULE || activeMode !== MODE_P2) {
+        return true;
+      }
+      const dateIndex = modeDef.fields.findIndex(field => field.key === 'date');
+      if (dateIndex < 0) return true;
+      const dateTextarea = textareas[dateIndex];
+      if (!dateTextarea) return true;
+
+      const sharedDateCode = sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4);
+      if (sharedDateCode.length !== 4) {
+        showError('规则模式下，P2 的 Date Code 必须为 4 位数字。');
+        dateCodeInput?.focus();
+        return false;
+      }
+
+      const rowCount = getRulePreviewRowCount(modeDef, textareas);
+      const derivedLines = rowCount > 0 ? Array.from({ length: rowCount }, () => sharedDateCode).join('\n') : '';
+      if (dateTextarea.value !== derivedLines) {
+        sequencePreviewSyncLocked = true;
+        try {
+          dateTextarea.value = derivedLines;
+          dateTextarea.dispatchEvent(new Event('input'));
+        } finally {
+          sequencePreviewSyncLocked = false;
+        }
+      }
+      return true;
     }
 
     async function applyRuleSequencePreview(modeDef, textareas, { silent = false } = {}) {
@@ -813,6 +882,40 @@
       return commitSequenceBatchLocally(mode, columns, rowCount);
     }
 
+    async function commitManualBatch({ mode, columns, rowCount }) {
+      const codes = Array.isArray(columns?.[0]) ? columns[0] : [];
+      const payload = {
+        labelType: mode,
+        sourceMode: SEQUENCE_MODE_MANUAL,
+        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, VENDOR_CODE_MAX_LENGTH),
+        dateCode: sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4),
+        seedSerial: sanitizeSeedSerial(seedSerialInput?.value || sequenceState.seedSerial),
+        rowCount,
+        codes,
+        rows: columns,
+        serialMeta: buildSerialMeta(rowsToSerialParts(codes))
+      };
+
+      try {
+        const { response, payload: serverPayload } = await postJson('/api/code/commit-batch', payload);
+        if (response.ok && serverPayload?.ok !== false) {
+          return { ok: true };
+        }
+        const normalizedConflicts = normalizeConflictPayload(serverPayload || {});
+        if (normalizedConflicts.length) {
+          return { ok: false, conflicts: normalizedConflicts };
+        }
+        if (!response.ok && !isCompatibilityStatus(response.status)) {
+          return { ok: false, error: serverPayload?.error || '手动模式编码提交失败，请稍后重试。' };
+        }
+      } catch (err) {
+        if (!isBackendCompatibilityError(err)) {
+          return { ok: false, error: err.message || '手动模式编码提交失败，请稍后重试。' };
+        }
+      }
+      return { ok: true };
+    }
+
     function renderSequenceConflicts(conflicts) {
       if (!sequenceConflictPanel) return;
       const items = Array.isArray(conflicts) ? conflicts : [];
@@ -829,7 +932,7 @@
       });
 
       sequenceConflictPanel.innerHTML = `
-        <div class="sequence-conflict-title">冲突明细</div>
+        <div class="sequence-conflict-title">冲突明细（请修改后重试）</div>
         <ul>${lines.join('')}</ul>
       `;
       sequenceConflictPanel.hidden = false;
@@ -1721,8 +1824,8 @@
     function humanizeConflictReason(reason) {
       const key = String(reason || '').trim();
       if (!key) return '发生冲突';
-      if (key === 'duplicate-in-history') return '与历史记录重复';
-      if (key === 'duplicate-in-batch') return '与本次输入重复';
+      if (key === 'duplicate-in-history') return '该编码已在历史记录中存在（与已生成标签重复）';
+      if (key === 'duplicate-in-batch') return '该编码在本次输入中重复';
       return key;
     }
 

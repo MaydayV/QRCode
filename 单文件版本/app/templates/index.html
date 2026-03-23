@@ -72,6 +72,28 @@
         <button type="button" class="mode-tab active" data-mode="box">BOX ID label</button>
         <button type="button" class="mode-tab" data-mode="p2">P2 label</button>
       </div>
+      <div id="sharedSequencePanel" class="shared-sequence-panel">
+        <label class="shared-sequence-field" for="vendorCodeInput">
+          <strong>Vendor Code</strong>
+          <input id="vendorCodeInput" type="text" inputmode="numeric" maxlength="5" placeholder="5 位数字" autocomplete="off">
+        </label>
+        <label class="shared-sequence-field" for="dateCodeInput">
+          <strong>Date Code</strong>
+          <input id="dateCodeInput" type="text" inputmode="numeric" maxlength="4" placeholder="4 位数字" autocomplete="off">
+        </label>
+        <label class="shared-sequence-field" for="sequenceModeSelect">
+          <strong>模式</strong>
+          <select id="sequenceModeSelect">
+            <option value="manual">手动模式</option>
+            <option value="rule">规则模式</option>
+          </select>
+        </label>
+        <label id="seedSerialWrapper" class="shared-sequence-field shared-sequence-seed" for="seedSerialInput">
+          <strong>Seed Serial</strong>
+          <input id="seedSerialInput" type="text" placeholder="首个流水号" autocomplete="off">
+        </label>
+        <button type="button" id="resetSequenceBtn" class="btn-soft shared-sequence-reset">重置为新流水</button>
+      </div>
       <div class="import-tools">
         <button type="button" id="importDataBtn" class="btn-soft import-btn">
           <span class="icon">📥</span>
@@ -90,10 +112,6 @@
           <p id="estimateText" class="estimate-text">预计生成时间：-</p>
         </div>
         <div class="form-actions">
-          <label id="vdWrapper" class="vd-inline" for="vdInput">
-            <strong>VD Code</strong>
-            <input id="vdInput" type="text" placeholder="Vendor code" autocomplete="off">
-          </label>
           <button type="button" id="shutdownAppBtn" class="btn-soft btn-danger-soft">
             <span class="icon">⚠️</span>
             退出程序
@@ -106,6 +124,28 @@
       </div>
     </form>
     <div id="message" class="error" hidden></div>
+    <div id="sequenceConflictPanel" class="sequence-conflict-panel" hidden></div>
+
+    <section id="exportProgress" class="export-progress" hidden aria-live="polite" aria-atomic="true">
+      <div class="export-progress-header">
+        <div class="export-progress-copy">
+          <p id="exportProgressStage" class="export-progress-stage">准备导出</p>
+          <p id="exportProgressDetail" class="export-progress-detail">等待开始</p>
+        </div>
+        <span id="exportProgressPercent" class="export-progress-percent">0%</span>
+      </div>
+      <div
+        id="exportProgressTrack"
+        class="export-progress-track"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow="0"
+        aria-labelledby="exportProgressStage exportProgressPercent"
+      >
+        <div id="exportProgressBar" class="export-progress-bar"></div>
+      </div>
+    </section>
 
     <div class="results-wrapper">
       <div class="results-header">
@@ -117,6 +157,10 @@
           <button type="button" id="exportZipBtn" class="btn-soft" disabled>
             <span class="icon">🗜️</span>
             一键导出 ZIP
+          </button>
+          <button type="button" id="exportPdfBtn" class="btn-soft" disabled>
+            <span class="icon">📑</span>
+            A4 PDF 导出
           </button>
         </div>
       </div>

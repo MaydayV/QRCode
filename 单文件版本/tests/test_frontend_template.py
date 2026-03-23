@@ -116,6 +116,19 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn("function updateEstimateText()", js)
         self.assertIn("function formatEstimateDuration(seconds)", js)
 
+    def test_export_pdf_background_flow_markers_exist(self):
+        html = self._get_index_html()
+        js = self._get_app_js()
+        self.assertIn("id=\"exportProgress\"", html)
+        self.assertIn("id=\"exportProgressBar\"", html)
+        self.assertIn("id=\"exportProgressStage\"", html)
+        self.assertIn("const PDF_ASYNC_THRESHOLD = 160;", js)
+        self.assertIn("function startBackgroundPdfExport(", js)
+        self.assertIn("function pollPdfJobStatus(", js)
+        self.assertIn("/api/export-pdf-a4/jobs/start", js)
+        self.assertIn("/api/export-pdf-a4/jobs/", js)
+        self.assertIn("/api/export-pdf-a4/jobs/${encodeURIComponent(jobId)}/abort", js)
+
     def test_index_contains_import_controls(self):
         html = self._get_index_html()
         js = self._get_app_js()
@@ -125,6 +138,29 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn("accept='.xlsx,.xls,.xlsm,.csv'", html)
         self.assertIn("function handleImportClick()", js)
         self.assertIn("function downloadImportTemplate()", js)
+
+    def test_index_contains_shared_sequence_controls(self):
+        html = self._get_index_html()
+        js = self._get_app_js()
+        css = self._get_app_css()
+        self.assertIn('id="sharedSequencePanel"', html)
+        self.assertIn('id="vendorCodeInput"', html)
+        self.assertIn('id="dateCodeInput"', html)
+        self.assertIn('id="sequenceModeSelect"', html)
+        self.assertIn('id="seedSerialInput"', html)
+        self.assertIn('id="resetSequenceBtn"', html)
+        self.assertIn('重置为新流水', html)
+        self.assertIn('id="sequenceConflictPanel"', html)
+        self.assertIn('id="exportPdfBtn"', html)
+        self.assertIn('previewSequenceAllocation(', js)
+        self.assertIn('checkSequenceConflicts(', js)
+        self.assertIn('commitSequenceBatch(', js)
+        self.assertIn('function exportPdfA4()', js)
+        self.assertIn('/api/code/preview-sequence', js)
+        self.assertIn('/api/code/check-conflicts', js)
+        self.assertIn('/api/code/commit-batch', js)
+        self.assertIn('/api/export-pdf-a4', js)
+        self.assertIn('.shared-sequence-panel', css)
 
     def test_index_contains_startup_policy_modal(self):
         html = self._get_index_html()

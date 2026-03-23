@@ -21,6 +21,7 @@ from typing import Any
 from flask import Flask, Response, abort, jsonify, request, send_file
 from werkzeug.serving import make_server
 
+from app.code_registry import CodeRegistry, default_registry_path
 from app.label_services import (
     _parse_size,
     _pick_first,
@@ -28,6 +29,8 @@ from app.label_services import (
     generate_code128_png,
     generate_qrcode_png,
 )
+from app.pdf_export import LAYOUTS, PDFExportError, build_a4_pdf
+from app.pdf_export_job import PdfExportJobStore
 
 LOGGER = logging.getLogger("qrcode-tool")
 
@@ -60,7 +63,7 @@ IMPORT_HEADERS_BY_MODE: dict[str, list[str]] = {
     ],
     "p2": [
         "P2",
-        "Mitac PN",
+        "PN",
         "QTY",
         "MPN (QVL)",
         "DATE",
@@ -387,11 +390,46 @@ class ExportZipSessionStore:
         return True
 
 
+def _code_registry_for_app(app: Flask) -> CodeRegistry:
+    registry_path = app.config.get("CODE_REGISTRY_PATH") or os.environ.get("CODE_REGISTRY_PATH")
+    if registry_path:
+        path = Path(str(registry_path))
+    else:
+        path = default_registry_path()
+
+    cache = app.extensions.setdefault("code_registry", {})
+    key = str(path)
+    registry = cache.get(key)
+    if registry is None:
+        registry = CodeRegistry(path)
+        cache[key] = registry
+    return registry
+
+
+def _json_payload() -> dict[str, Any]:
+    payload = request.get_json(silent=True)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _to_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value or "").strip().lower()
+    return text in {"1", "true", "yes", "on"}
+
+
 def create_app(server_controller: ServerController | None = None) -> Flask:
     app = Flask(__name__)
     app.config["JSON_AS_ASCII"] = False
     app.config["SERVER_CONTROLLER"] = server_controller
     session_store = ExportZipSessionStore(ttl_seconds=1800)
+    job_store = PdfExportJobStore(
+        ttl_seconds=int(app.config.get("PDF_EXPORT_JOB_TTL_SECONDS", 1800)),
+        chunk_size=int(app.config.get("PDF_EXPORT_JOB_CHUNK_SIZE", 30)),
+        sync_limit=int(app.config.get("PDF_EXPORT_SYNC_LIMIT", 160)),
+        base_dir=app.config.get("PDF_EXPORT_JOB_DIR"),
+    )
+    app.extensions["pdf_export_jobs"] = job_store
 
     @app.get("/healthz")
     def healthz() -> Response:
@@ -496,6 +534,29 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
             for idx, value in enumerate(converted):
                 columns[idx].append(value)
 
+        conflicts: list[dict[str, Any]] = []
+        try:
+            registry = _code_registry_for_app(app)
+            conflict_payload = registry.check_conflicts(mode, columns[0] if columns else [])
+            for item in conflict_payload["batchConflicts"]:
+                conflicts.append(
+                    {
+                        "row": item["row"] + 1,
+                        "code": item["code"],
+                        "reason": item["reason"],
+                    }
+                )
+            for item in conflict_payload["historyConflicts"]:
+                conflicts.append(
+                    {
+                        "row": item["row"] + 1,
+                        "code": item["code"],
+                        "reason": item["reason"],
+                    }
+                )
+        except Exception:
+            conflicts = []
+
         return jsonify(
             {
                 "ok": True,
@@ -503,8 +564,79 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
                 "expectedHeaders": expected_headers,
                 "rowCount": row_count,
                 "columns": columns,
+                "conflicts": conflicts,
+                "hasConflicts": bool(conflicts),
             }
         )
+
+    @app.post("/api/code/preview-sequence")
+    def api_code_preview_sequence() -> Response:
+        payload = _json_payload()
+        label_type = payload.get("labelType")
+        vendor_code = payload.get("vendorCode", "")
+        date_code = payload.get("dateCode", "")
+        seed_serial = payload.get("seedSerial", "")
+        count = payload.get("count", 1)
+        reset_to_new_chain = _to_bool(payload.get("resetToNewChain", False))
+
+        try:
+            registry = _code_registry_for_app(app)
+            result = registry.preview_sequence(
+                label_type,
+                vendor_code=vendor_code,
+                date_code=date_code,
+                seed_serial=seed_serial,
+                count=count,
+                reset_to_new_chain=reset_to_new_chain,
+            )
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+        return jsonify(result)
+
+    @app.post("/api/code/check-conflicts")
+    def api_code_check_conflicts() -> Response:
+        payload = _json_payload()
+        codes = payload.get("codes")
+        if not isinstance(codes, list):
+            return jsonify({"ok": False, "error": "codes 必须是数组。"}), 400
+
+        try:
+            registry = _code_registry_for_app(app)
+            result = registry.check_conflicts(payload.get("labelType"), codes)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+        return jsonify({"ok": True, **result})
+
+    @app.post("/api/code/commit-batch")
+    def api_code_commit_batch() -> Response:
+        payload = _json_payload()
+        codes = payload.get("codes")
+        if not isinstance(codes, list):
+            return jsonify({"ok": False, "error": "codes 必须是数组。"}), 400
+
+        serial_meta = payload.get("serialMeta")
+        if serial_meta is not None and not isinstance(serial_meta, list):
+            return jsonify({"ok": False, "error": "serialMeta 必须是数组。"}), 400
+
+        try:
+            registry = _code_registry_for_app(app)
+            result = registry.commit_batch(
+                payload.get("labelType"),
+                codes,
+                vendor_code=payload.get("vendorCode", ""),
+                date_code=payload.get("dateCode", ""),
+                source_mode=payload.get("sourceMode", "manual"),
+                serial_meta=serial_meta,
+            )
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+        if not result.get("ok"):
+            return jsonify(result), 409
+
+        return jsonify(result)
 
     @app.route("/api/barcode", methods=["GET", "POST"])
     def api_barcode() -> Response:
@@ -659,6 +791,216 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
             max_age=0,
             etag=False,
         )
+
+    @app.post("/api/export-pdf-a4")
+    def api_export_pdf_a4() -> Response:
+        mode = str(
+            request.form.get("mode")
+            or request.args.get("mode")
+            or request.values.get("mode")
+            or ""
+        ).strip().lower()
+
+        image_bytes: list[bytes] = []
+        image_items = request.files.getlist("images")
+        if image_items:
+            if len(image_items) > job_store.sync_limit:
+                return (
+                    jsonify(
+                        {
+                            "ok": False,
+                            "error": "标签数量超过同步导出上限，请使用后台导出。",
+                            "limit": job_store.sync_limit,
+                        }
+                    ),
+                    413,
+                )
+            for file_item in image_items:
+                payload = file_item.read()
+                if payload:
+                    image_bytes.append(payload)
+
+        if not image_bytes:
+            payload = request.get_json(silent=True)
+            if isinstance(payload, dict):
+                mode = mode or str(payload.get("mode") or "").strip().lower()
+                images = payload.get("images")
+                if isinstance(images, list):
+                    if len(images) > job_store.sync_limit:
+                        return (
+                            jsonify(
+                                {
+                                    "ok": False,
+                                    "error": "标签数量超过同步导出上限，请使用后台导出。",
+                                    "limit": job_store.sync_limit,
+                                }
+                            ),
+                            413,
+                        )
+                    for item in images:
+                        if isinstance(item, dict):
+                            data = _decode_base64_data_url(str(item.get("dataUrl") or item.get("image") or ""))
+                        else:
+                            data = _decode_base64_data_url(str(item or ""))
+                        if data:
+                            image_bytes.append(data)
+
+        if len(image_bytes) > job_store.sync_limit:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "标签数量超过同步导出上限，请使用后台导出。",
+                        "limit": job_store.sync_limit,
+                    }
+                ),
+                413,
+            )
+
+        if not mode:
+            return jsonify({"ok": False, "error": "mode 不能为空（box 或 p2）。"}), 400
+        if mode not in LAYOUTS:
+            return jsonify({"ok": False, "error": "mode 无效，请选择 box 或 p2。"}), 400
+        if not image_bytes:
+            return jsonify({"ok": False, "error": "请至少上传一张 PNG 标签图。"}), 400
+
+        try:
+            layout = LAYOUTS[mode]
+            chunks = [
+                image_bytes[idx : idx + layout.capacity]
+                for idx in range(0, len(image_bytes), layout.capacity)
+            ]
+
+            if len(chunks) <= 1:
+                pdf_bytes = build_a4_pdf(
+                    mode,
+                    image_bytes,
+                    options={
+                        "title": f"{mode.upper()} labels A4",
+                        "author": "Box Label Generator",
+                        "subject": "A4 labels export",
+                    },
+                )
+                pdf_name = f"labels-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.pdf"
+                return send_file(
+                    io.BytesIO(pdf_bytes),
+                    mimetype="application/pdf",
+                    as_attachment=True,
+                    download_name=pdf_name,
+                    max_age=0,
+                    etag=False,
+                )
+
+            timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+            zip_buffer = io.BytesIO()
+            with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                total = len(chunks)
+                for idx, chunk_images in enumerate(chunks, start=1):
+                    chunk_pdf = build_a4_pdf(
+                        mode,
+                        chunk_images,
+                        options={
+                            "title": f"{mode.upper()} labels A4 #{idx}",
+                            "author": "Box Label Generator",
+                            "subject": "A4 labels export",
+                        },
+                    )
+                    zf.writestr(f"{mode}-a4-{idx:03d}-of-{total:03d}.pdf", chunk_pdf)
+            zip_buffer.seek(0)
+            zip_name = f"labels-a4-{mode}-{timestamp}.zip"
+            return send_file(
+                zip_buffer,
+                mimetype="application/zip",
+                as_attachment=True,
+                download_name=zip_name,
+                max_age=0,
+                etag=False,
+            )
+        except PDFExportError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception:
+            return jsonify({"ok": False, "error": "A4 PDF 生成失败，请稍后重试。"}), 500
+
+    @app.post("/api/export-pdf-a4/jobs/start")
+    def api_export_pdf_a4_jobs_start() -> Response:
+        payload = _json_payload()
+        try:
+            job = job_store.create(payload.get("mode"), payload.get("total"))
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+        response_payload = job.snapshot()
+        response_payload.update(
+            {
+                "chunkSize": job.chunk_size,
+                "syncLimit": job.sync_limit,
+            }
+        )
+        return jsonify(response_payload)
+
+    @app.post("/api/export-pdf-a4/jobs/<job_id>/append")
+    def api_export_pdf_a4_jobs_append(job_id: str) -> Response:
+        job = job_store.get(job_id)
+        if job is None:
+            return jsonify({"ok": False, "error": "job not found"}), 404
+
+        files = request.files.getlist("images")
+        if not files:
+            return jsonify({"ok": False, "error": "请选择要上传的 PNG 图像。"}), 400
+
+        try:
+            payload = job.append_files(files)
+        except ValueError as exc:
+            status_code = 409 if "任务当前状态" in str(exc) or "不能继续上传" in str(exc) else 400
+            return jsonify({"ok": False, "error": str(exc)}), status_code
+
+        return jsonify(payload)
+
+    @app.post("/api/export-pdf-a4/jobs/<job_id>/seal")
+    def api_export_pdf_a4_jobs_seal(job_id: str) -> Response:
+        job = job_store.get(job_id)
+        if job is None:
+            return jsonify({"ok": False, "error": "job not found"}), 404
+
+        try:
+            payload = job.seal()
+        except ValueError as exc:
+            status_code = 409 if "任务当前状态" in str(exc) or "不能继续上传" in str(exc) else 400
+            return jsonify({"ok": False, "error": str(exc)}), status_code
+
+        return jsonify(payload)
+
+    @app.get("/api/export-pdf-a4/jobs/<job_id>/status")
+    def api_export_pdf_a4_jobs_status(job_id: str) -> Response:
+        job = job_store.get(job_id)
+        if job is None:
+            return jsonify({"ok": False, "error": "job not found"}), 404
+        return jsonify(job.snapshot())
+
+    @app.get("/api/export-pdf-a4/jobs/<job_id>/download")
+    def api_export_pdf_a4_jobs_download(job_id: str) -> Response:
+        job = job_store.get(job_id)
+        if job is None:
+            return jsonify({"ok": False, "error": "job not found"}), 404
+        if job.status != "ready" or job.output_path is None or not job.output_path.exists():
+            return jsonify(job.snapshot() | {"ok": False, "error": "任务尚未完成，暂不可下载。"}), 409
+
+        return send_file(
+            job.output_path,
+            mimetype=job.output_mimetype or "application/octet-stream",
+            as_attachment=True,
+            download_name=job.output_name or job.output_path.name,
+            max_age=0,
+            etag=False,
+        )
+
+    @app.post("/api/export-pdf-a4/jobs/<job_id>/abort")
+    def api_export_pdf_a4_jobs_abort(job_id: str) -> Response:
+        job = job_store.get(job_id)
+        if job is None:
+            return jsonify({"ok": False, "error": "job not found"}), 404
+        payload = job.abort()
+        return jsonify(payload)
 
     return app
 

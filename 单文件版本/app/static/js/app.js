@@ -1,17 +1,32 @@
     const MODE_BOX = 'box';
     const MODE_P2 = 'p2';
+    const SEQUENCE_MODE_MANUAL = 'manual';
+    const SEQUENCE_MODE_RULE = 'rule';
     const inputsWrapper = document.getElementById('inputs');
     const inputTpl = document.getElementById('inputTemplate');
     const modeTabs = document.getElementById('modeTabs');
+    const sharedSequencePanel = document.getElementById('sharedSequencePanel');
+    const vendorCodeInput = document.getElementById('vendorCodeInput');
+    const dateCodeInput = document.getElementById('dateCodeInput');
+    const sequenceModeSelect = document.getElementById('sequenceModeSelect');
+    const seedSerialWrapper = document.getElementById('seedSerialWrapper');
+    const seedSerialInput = document.getElementById('seedSerialInput');
+    const resetSequenceBtn = document.getElementById('resetSequenceBtn');
+    const sequenceConflictPanel = document.getElementById('sequenceConflictPanel');
     const form = document.getElementById('codeForm');
     const message = document.getElementById('message');
     const results = document.getElementById('results');
     const exportZipBtn = document.getElementById('exportZipBtn');
+    const exportPdfBtn = document.getElementById('exportPdfBtn');
     const shutdownAppBtn = document.getElementById('shutdownAppBtn');
     const estimateText = document.getElementById('estimateText');
     const previewSummary = document.getElementById('previewSummary');
-    const vdWrapper = document.getElementById('vdWrapper');
-    const vdInput = document.getElementById('vdInput');
+    const exportProgress = document.getElementById('exportProgress');
+    const exportProgressStage = document.getElementById('exportProgressStage');
+    const exportProgressDetail = document.getElementById('exportProgressDetail');
+    const exportProgressPercent = document.getElementById('exportProgressPercent');
+    const exportProgressTrack = document.getElementById('exportProgressTrack');
+    const exportProgressBar = document.getElementById('exportProgressBar');
     const importDataBtn = document.getElementById('importDataBtn');
     const importTemplateLink = document.getElementById('importTemplateLink');
     const importFileInput = document.getElementById('importFileInput');
@@ -20,11 +35,17 @@
     const acceptPolicyBtn = document.getElementById('acceptPolicyBtn');
     const rejectPolicyBtn = document.getElementById('rejectPolicyBtn');
     const policyCountdownText = document.getElementById('policyCountdownText');
-    const VD_STORAGE_KEY = 'vd-code';
+    const SEQUENCE_MODE_STORAGE_KEY = 'shared-sequence-mode';
+    const SEQUENCE_VENDOR_STORAGE_KEY = 'shared-sequence-vendor-code';
+    const SEQUENCE_DATE_STORAGE_KEY = 'shared-sequence-date-code';
+    const SEQUENCE_SEED_STORAGE_KEY = 'shared-sequence-seed-serial';
     const HEARTBEAT_INTERVAL_MS = 15000;
     const POLICY_TIMEOUT_SECONDS = 30;
     const MAX_PREVIEW_CARDS = 40;
     const EXPORT_CHUNK_SIZE = 30;
+    const PDF_ASYNC_THRESHOLD = 160;
+    const PDF_EXPORT_CHUNK_SIZE = 30;
+    const PDF_EXPORT_POLL_INTERVAL_MS = 1200;
     const ESTIMATE_SECONDS_PER_ROW = {
       [MODE_BOX]: 0.084,
       [MODE_P2]: 0.118
@@ -41,6 +62,10 @@
     let policyExitInProgress = false;
     let latestGeneratedLabels = [];
     let activeMode = MODE_BOX;
+    let sequencePreviewRequestId = 0;
+    let sequencePreviewSyncLocked = false;
+    let activePdfExportJob = null;
+    let exportButtonsForcedBusy = false;
 
     const modeDefs = {
       [MODE_BOX]: {
@@ -67,7 +92,7 @@
         showVD: false,
         fields: [
           { key: 's', label: 'P2', placeholder: 'P2（输入主体，不含 S 前缀）', required: true, upperCase: true },
-          { key: 'p', label: 'Mitac PN', placeholder: 'Mitac PN', required: true },
+          { key: 'p', label: 'PN', placeholder: 'PN', required: true },
           { key: 'qty', label: 'QTY', placeholder: 'QTY（编码自动使用 Q 前缀）', required: true },
           { key: 'mpn', label: 'MPN (QVL)', placeholder: 'MPN (QVL)', required: true },
           { key: 'date', label: 'DATE', placeholder: 'DATE（固定 4 位数字）', required: true },
@@ -85,6 +110,29 @@
       [MODE_P2]: { fields: [], compliance: { rohs: '' } }
     };
 
+    const sequenceState = {
+      mode: SEQUENCE_MODE_MANUAL,
+      vendorCode: '',
+      dateCode: '',
+      seedSerial: '',
+      forceNewChain: {
+        [MODE_BOX]: true,
+        [MODE_P2]: true
+      },
+      activeChainKey: {
+        [MODE_BOX]: '',
+        [MODE_P2]: ''
+      },
+      preview: {
+        [MODE_BOX]: new Map(),
+        [MODE_P2]: new Map()
+      },
+      history: {
+        [MODE_BOX]: new Map(),
+        [MODE_P2]: new Map()
+      }
+    };
+
     const importTemplateRows = {
       [MODE_BOX]: ['B359111432000001', '271061220106', '10000', 'RC0402FR-0722RL', 'YAGEO', 'TW', '厚膜电阻 0402'],
       [MODE_P2]: ['359111504001FA', '271061220106', '4000', 'RC0402FR-0722RL', '1504', '150411A', 'YAGEO', 'TW', 'R0000000']
@@ -93,15 +141,9 @@
     initializeModeState();
     setupModeTabs();
     renderMode(MODE_BOX);
-
-    // 初始化 VD 输入：读取本地存储并自动保存更新
-    const savedVD = localStorage.getItem(VD_STORAGE_KEY);
-    if (savedVD) {
-      vdInput.value = savedVD;
-    }
-    vdInput.addEventListener('input', () => {
-      localStorage.setItem(VD_STORAGE_KEY, vdInput.value.trim());
-    });
+    initializeSequenceState();
+    setupSequenceControls();
+    syncSequenceModeUi();
     importDataBtn.addEventListener('click', handleImportClick);
     importTemplateLink.addEventListener('click', downloadImportTemplate);
     importFileInput.addEventListener('change', handleImportFileSelected);
@@ -116,6 +158,9 @@
     startHeartbeat();
     startStartupPolicyGuard();
     window.addEventListener('pagehide', sendHeartbeat, { passive: true });
+    window.addEventListener('pagehide', () => {
+      abortActivePdfExport();
+    }, { passive: true });
 
     shutdownAppBtn.addEventListener('click', async () => {
       const shouldShutdown = window.confirm('确认关闭本地服务并退出吗？');
@@ -140,7 +185,7 @@
       }
 
       const defaultExportLabel = '<span class="icon">🗜️</span>一键导出 ZIP';
-      exportZipBtn.disabled = true;
+      setExportButtonsBusy(true);
       exportZipBtn.innerHTML = '<span class="icon">⏳</span>准备导出...';
       let sessionId = '';
       try {
@@ -208,7 +253,30 @@
         showError(err.message || '导出 ZIP 失败，请稍后重试。');
       } finally {
         exportZipBtn.innerHTML = defaultExportLabel;
-        exportZipBtn.disabled = latestGeneratedLabels.length === 0;
+        setExportButtonsBusy(false);
+      }
+    });
+
+    exportPdfBtn.addEventListener('click', async () => {
+      if (!latestGeneratedLabels.length) {
+        showError('请先生成标签，再导出 A4 PDF。');
+        return;
+      }
+
+      const defaultLabel = '<span class="icon">📑</span>A4 PDF 导出';
+      setExportButtonsBusy(true);
+      exportPdfBtn.innerHTML = '<span class="icon">⏳</span>生成中...';
+
+      try {
+        const { blob, filename } = await exportPdfA4();
+        downloadBlob(blob, filename || buildPdfName(blob?.type));
+      } catch (err) {
+        console.error(err);
+        showError(err.message || 'A4 PDF 导出失败，请稍后重试。');
+      } finally {
+        exportPdfBtn.innerHTML = defaultLabel;
+        setExportButtonsBusy(false);
+        resetPdfExportProgress();
       }
     });
 
@@ -216,19 +284,45 @@
       event.preventDefault();
       message.hidden = true;
       message.textContent = '';
+      clearSequenceConflictPanel();
       results.innerHTML = '';
       clearGeneratedLabels();
       updatePreviewSummary(0);
-      exportZipBtn.disabled = true;
+      updateExportButtonsState();
+      resetPdfExportProgress();
 
       saveActiveModeState();
 
       const modeDef = modeDefs[activeMode];
-      const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
+      let textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
       textareas.forEach(area => {
         area.classList.remove('input-invalid');
         area.parentElement?.classList.remove('input-invalid');
       });
+
+      if (getSequenceMode() === SEQUENCE_MODE_RULE) {
+        const rowCountSourceIndex = getRulePreviewSourceIndex(modeDef);
+        const rowCountSourceTextarea = rowCountSourceIndex >= 0 ? textareas[rowCountSourceIndex] : null;
+        const sourceCount = rowCountSourceTextarea
+          ? rowCountSourceTextarea.value
+              .split(/\r?\n/)
+              .map(line => line.trim())
+              .filter(Boolean).length
+          : 0;
+        if (sourceCount === 0) {
+          if (rowCountSourceTextarea) {
+            rowCountSourceTextarea.classList.add('input-invalid');
+            rowCountSourceTextarea.parentElement?.classList.add('input-invalid');
+          }
+          showError(`规则模式下请至少填写 ${modeDef.fields[rowCountSourceIndex]?.label || '业务列'}。`);
+          return;
+        }
+        const previewOk = await applyRuleSequencePreview(modeDef, textareas);
+        if (!previewOk) {
+          return;
+        }
+        textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
+      }
 
       const dataColumns = textareas.map(area =>
         area.value.split(/\r?\n/).map(line => line.trim()).filter(line => line.length)
@@ -294,17 +388,41 @@
       modeState[activeMode].compliance = compliance;
 
       try {
+        if (getSequenceMode() === SEQUENCE_MODE_RULE) {
+          const conflictResult = await checkSequenceConflicts({
+            mode: activeMode,
+            columns: dataColumns,
+            rowCount,
+            modeDef
+          });
+          if (!conflictResult.ok) {
+            renderSequenceConflicts(conflictResult.conflicts || []);
+            return;
+          }
+
+          const commitResult = await commitSequenceBatch({
+            mode: activeMode,
+            columns: dataColumns,
+            rowCount,
+            modeDef
+          });
+          if (!commitResult.ok) {
+            throw new Error(commitResult.error || '规则流水提交失败，请稍后重试。');
+          }
+        }
+
         if (activeMode === MODE_P2) {
           await renderP2LabelImage(dataColumns, compliance);
         } else {
           await renderBoxLabelImage(dataColumns, compliance);
         }
-        exportZipBtn.disabled = latestGeneratedLabels.length === 0;
+        updateExportButtonsState();
       } catch (err) {
         console.error(err);
         showError(err.message || '生成标签失败，请稍后重试。');
         clearGeneratedLabels();
-        exportZipBtn.disabled = true;
+        updateExportButtonsState();
+        resetPdfExportProgress();
       }
     });
 
@@ -325,6 +443,1181 @@
       });
     }
 
+    function initializeSequenceState() {
+      sequenceState.mode = localStorage.getItem(SEQUENCE_MODE_STORAGE_KEY) || SEQUENCE_MODE_MANUAL;
+      sequenceState.vendorCode = localStorage.getItem(SEQUENCE_VENDOR_STORAGE_KEY) || '';
+      sequenceState.dateCode = localStorage.getItem(SEQUENCE_DATE_STORAGE_KEY) || '';
+      sequenceState.seedSerial = localStorage.getItem(SEQUENCE_SEED_STORAGE_KEY) || '';
+      sequenceState.forceNewChain[MODE_BOX] = true;
+      sequenceState.forceNewChain[MODE_P2] = true;
+      sequenceState.activeChainKey[MODE_BOX] = '';
+      sequenceState.activeChainKey[MODE_P2] = '';
+    }
+
+    function setupSequenceControls() {
+      if (vendorCodeInput) {
+        vendorCodeInput.value = sequenceState.vendorCode;
+        vendorCodeInput.addEventListener('input', () => {
+          const nextValue = sanitizeDigits(vendorCodeInput.value, 5);
+          if (vendorCodeInput.value !== nextValue) {
+            vendorCodeInput.value = nextValue;
+          }
+          sequenceState.vendorCode = nextValue;
+          localStorage.setItem(SEQUENCE_VENDOR_STORAGE_KEY, nextValue);
+          scheduleRuleSequencePreview();
+        });
+      }
+
+      if (dateCodeInput) {
+        dateCodeInput.value = sequenceState.dateCode;
+        dateCodeInput.addEventListener('input', () => {
+          const nextValue = sanitizeDigits(dateCodeInput.value, 4);
+          if (dateCodeInput.value !== nextValue) {
+            dateCodeInput.value = nextValue;
+          }
+          sequenceState.dateCode = nextValue;
+          localStorage.setItem(SEQUENCE_DATE_STORAGE_KEY, nextValue);
+          scheduleRuleSequencePreview();
+        });
+      }
+
+      if (sequenceModeSelect) {
+        sequenceModeSelect.value = sequenceState.mode;
+        sequenceModeSelect.addEventListener('change', () => {
+          sequenceState.mode = getSequenceMode();
+          localStorage.setItem(SEQUENCE_MODE_STORAGE_KEY, sequenceState.mode);
+          syncSequenceModeUi();
+          scheduleRuleSequencePreview();
+        });
+      }
+
+      if (seedSerialInput) {
+        seedSerialInput.value = sequenceState.seedSerial;
+        seedSerialInput.addEventListener('input', () => {
+          const nextValue = sanitizeSeedSerial(seedSerialInput.value);
+          if (seedSerialInput.value !== nextValue) {
+            seedSerialInput.value = nextValue;
+          }
+          sequenceState.seedSerial = nextValue;
+          localStorage.setItem(SEQUENCE_SEED_STORAGE_KEY, nextValue);
+          scheduleRuleSequencePreview();
+        });
+      }
+
+      if (resetSequenceBtn) {
+        resetSequenceBtn.addEventListener('click', () => {
+          sequenceState.forceNewChain[activeMode] = true;
+          sequenceState.activeChainKey[activeMode] = '';
+          syncSequenceModeUi();
+          if (sequenceState.mode === SEQUENCE_MODE_RULE) {
+            scheduleRuleSequencePreview();
+          }
+          seedSerialInput?.focus();
+        });
+      }
+    }
+
+    function getSequenceMode() {
+      return (sequenceModeSelect?.value || sequenceState.mode || SEQUENCE_MODE_MANUAL).toLowerCase();
+    }
+
+    function syncSequenceModeUi() {
+      const sequenceMode = getSequenceMode();
+      sequenceState.mode = sequenceMode;
+      if (sequenceModeSelect && sequenceModeSelect.value !== sequenceMode) {
+        sequenceModeSelect.value = sequenceMode;
+      }
+      localStorage.setItem(SEQUENCE_MODE_STORAGE_KEY, sequenceMode);
+
+      const isRuleMode = sequenceMode === SEQUENCE_MODE_RULE;
+      const activeEntry = getActiveRuleChainEntry(activeMode);
+      const seedLocked = isRuleMode && Boolean(activeEntry) && !sequenceState.forceNewChain[activeMode];
+
+      if (sharedSequencePanel) {
+        sharedSequencePanel.classList.toggle('is-rule-mode', isRuleMode);
+      }
+
+      if (seedSerialWrapper) {
+        seedSerialWrapper.classList.toggle('is-hidden', !isRuleMode || seedLocked);
+        seedSerialWrapper.classList.toggle('is-muted', seedLocked);
+      }
+      if (seedSerialInput) {
+        seedSerialInput.disabled = !isRuleMode || seedLocked;
+        seedSerialInput.readOnly = seedLocked;
+        seedSerialInput.placeholder = seedLocked ? '当前流水自动续号' : '首个流水号';
+      }
+      if (resetSequenceBtn) {
+        resetSequenceBtn.disabled = !isRuleMode;
+      }
+
+      updateActiveModeTextareaReadonly();
+    }
+
+    function updateActiveModeTextareaReadonly() {
+      const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
+      textareas.forEach((textarea, index) => {
+        const shouldReadOnly = getSequenceMode() === SEQUENCE_MODE_RULE && index === 0;
+        textarea.readOnly = shouldReadOnly;
+        textarea.classList.toggle('sequence-readonly', shouldReadOnly);
+      });
+    }
+
+    function getActiveRuleChainEntry(mode) {
+      const chainKey = sequenceState.activeChainKey[mode];
+      if (!chainKey) return null;
+      const entry = sequenceState.preview[mode].get(chainKey) || sequenceState.history[mode].get(chainKey);
+      if (!entry) return null;
+
+      const vendorCode = sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5);
+      const dateCode = sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4);
+      if (entry.vendorCode && vendorCode && entry.vendorCode !== vendorCode) return null;
+      if (entry.dateCode && dateCode && entry.dateCode !== dateCode) return null;
+      return entry;
+    }
+
+    function scheduleRuleSequencePreview() {
+      if (getSequenceMode() !== SEQUENCE_MODE_RULE) {
+        return;
+      }
+      window.clearTimeout(sequenceState.previewTimerId);
+      sequenceState.previewTimerId = window.setTimeout(() => {
+        const modeDef = modeDefs[activeMode];
+        const textareas = Array.from(inputsWrapper.querySelectorAll('.data-textarea'));
+        applyRuleSequencePreview(modeDef, textareas, { silent: true }).catch(err => {
+          console.error(err);
+        });
+      }, 80);
+    }
+
+    function getRulePreviewSourceIndex(modeDef) {
+      if (!modeDef?.fields?.length) return -1;
+      const rowCountSourceIndex = modeDef.fields.findIndex((field, index) => index > 0 && field.required);
+      if (rowCountSourceIndex >= 0) return rowCountSourceIndex;
+      return modeDef.fields.findIndex(field => field.required);
+    }
+
+    function getRulePreviewRowCount(modeDef, textareas) {
+      const effectiveIndex = getRulePreviewSourceIndex(modeDef);
+      if (effectiveIndex < 0) return 0;
+      const sourceTextarea = textareas[effectiveIndex];
+      if (!sourceTextarea) return 0;
+      return sourceTextarea.value
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean).length;
+    }
+
+    async function applyRuleSequencePreview(modeDef, textareas, { silent = false } = {}) {
+      if (!modeDef || getSequenceMode() !== SEQUENCE_MODE_RULE) {
+        return true;
+      }
+
+      const rowCount = getRulePreviewRowCount(modeDef, textareas);
+      if (rowCount <= 0) {
+        return true;
+      }
+
+      const sharedConfig = getSharedSequenceConfig();
+      const previewResult = await previewSequenceAllocation({
+        mode: activeMode,
+        rowCount,
+        sharedConfig,
+        modeDef,
+        silent
+      });
+
+      if (!previewResult.ok) {
+        if (!silent && previewResult.error) {
+          showError(previewResult.error);
+        }
+        return false;
+      }
+
+      const firstTextarea = textareas[0];
+      if (firstTextarea && Array.isArray(previewResult.codes)) {
+        sequencePreviewSyncLocked = true;
+        try {
+          firstTextarea.value = previewResult.codes.join('\n');
+          firstTextarea.dispatchEvent(new Event('input'));
+        } finally {
+          sequencePreviewSyncLocked = false;
+        }
+      }
+
+      if (previewResult.chainKey) {
+        sequenceState.activeChainKey[activeMode] = previewResult.chainKey;
+      }
+      if (typeof previewResult.forceNewChain === 'boolean') {
+        sequenceState.forceNewChain[activeMode] = previewResult.forceNewChain;
+      } else if (previewResult.ok) {
+        sequenceState.forceNewChain[activeMode] = false;
+      }
+      if (previewResult.chainEntry) {
+        sequenceState.preview[activeMode].set(previewResult.chainKey, previewResult.chainEntry);
+      }
+
+      syncSequenceModeUi();
+      return true;
+    }
+
+    function getSharedSequenceConfig() {
+      return {
+        mode: getSequenceMode(),
+        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5),
+        dateCode: sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4),
+        seedSerial: sanitizeSeedSerial(seedSerialInput?.value || sequenceState.seedSerial)
+      };
+    }
+
+    async function previewSequenceAllocation({ mode, rowCount, sharedConfig, modeDef, silent = false }) {
+      const requestId = ++sequencePreviewRequestId;
+      const payload = {
+        labelType: mode,
+        mode: sharedConfig.mode,
+        vendorCode: sharedConfig.vendorCode,
+        dateCode: sharedConfig.dateCode,
+        seedSerial: sharedConfig.seedSerial,
+        count: rowCount,
+        rowCount,
+        resetToNewChain: sequenceState.forceNewChain[mode],
+        firstColumn: modeDef?.fields?.[0]?.label || '',
+        sourceMode: mode
+      };
+
+      try {
+        const { response, payload: serverPayload } = await postJson('/api/code/preview-sequence', payload);
+        if (requestId !== sequencePreviewRequestId) {
+          return { ok: false, error: '规则流水预览已过期，请重试。' };
+        }
+        if (response.ok && serverPayload) {
+          const normalized = normalizePreviewResult(serverPayload, payload);
+          if (normalized.ok) {
+            return normalized;
+          }
+          if (!silent && normalized.error) {
+            return normalized;
+          }
+        }
+        if (!response.ok && !isCompatibilityStatus(response.status)) {
+          return { ok: false, error: serverPayload?.error || '规则流水预览失败，请稍后重试。' };
+        }
+      } catch (err) {
+        if (!isBackendCompatibilityError(err)) {
+          if (!silent) {
+            return { ok: false, error: err.message || '规则流水预览失败，请稍后重试。' };
+          }
+        }
+      }
+
+      const fallback = buildLocalSequencePreview(mode, rowCount, sharedConfig, silent);
+      return fallback;
+    }
+
+    async function checkSequenceConflicts({ mode, columns, rowCount, modeDef }) {
+      const codes = Array.isArray(columns?.[0]) ? columns[0] : [];
+      const payload = {
+        labelType: mode,
+        mode: getSequenceMode(),
+        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5),
+        dateCode: sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4),
+        seedSerial: sanitizeSeedSerial(seedSerialInput?.value || sequenceState.seedSerial),
+        rowCount,
+        codes,
+        rows: columns,
+        sourceMode: mode
+      };
+
+      try {
+        const { response, payload: serverPayload } = await postJson('/api/code/check-conflicts', payload);
+        if (response.ok && serverPayload) {
+          const conflicts = normalizeConflictPayload(serverPayload);
+          if (conflicts.length) {
+            return { ok: false, conflicts };
+          }
+          return { ok: true, conflicts: [] };
+        }
+        if (!response.ok && !isCompatibilityStatus(response.status)) {
+          return { ok: false, error: serverPayload?.error || '规则冲突检查失败，请稍后重试。', conflicts: [] };
+        }
+      } catch (err) {
+        if (!isBackendCompatibilityError(err)) {
+          return { ok: false, error: err.message || '规则冲突检查失败，请稍后重试。', conflicts: [] };
+        }
+      }
+
+      return checkSequenceConflictsLocally(mode, columns, rowCount, modeDef);
+    }
+
+    async function commitSequenceBatch({ mode, columns, rowCount, modeDef }) {
+      const codes = Array.isArray(columns?.[0]) ? columns[0] : [];
+      const payload = {
+        labelType: mode,
+        sourceMode: getSequenceMode(),
+        vendorCode: sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5),
+        dateCode: sanitizeDigits(dateCodeInput?.value || sequenceState.dateCode, 4),
+        seedSerial: sanitizeSeedSerial(seedSerialInput?.value || sequenceState.seedSerial),
+        rowCount,
+        codes,
+        rows: columns,
+        serialMeta: buildSerialMeta(rowsToSerialParts(columns[0] || [])),
+        modeDef: modeDef?.name || '',
+        resetToNewChain: sequenceState.forceNewChain[mode]
+      };
+
+      try {
+        const { response, payload: serverPayload } = await postJson('/api/code/commit-batch', payload);
+        if (response.ok && serverPayload) {
+          const normalized = normalizeCommitResult(serverPayload, payload);
+          if (normalized.ok) {
+            return normalized;
+          }
+          return normalized;
+        }
+        if (!response.ok && !isCompatibilityStatus(response.status)) {
+          return { ok: false, error: serverPayload?.error || '规则流水提交失败，请稍后重试。' };
+        }
+      } catch (err) {
+        if (!isBackendCompatibilityError(err)) {
+          return { ok: false, error: err.message || '规则流水提交失败，请稍后重试。' };
+        }
+      }
+
+      return commitSequenceBatchLocally(mode, columns, rowCount);
+    }
+
+    function renderSequenceConflicts(conflicts) {
+      if (!sequenceConflictPanel) return;
+      const items = Array.isArray(conflicts) ? conflicts : [];
+      if (!items.length) {
+        clearSequenceConflictPanel();
+        return;
+      }
+
+      const lines = items.map(item => {
+        const rowText = Number.isFinite(Number(item.row)) ? `第 ${Number(item.row)} 行` : '第 ? 行';
+        const codeText = item.code ? `<span class="sequence-conflict-row-code">${escapeHtml(item.code)}</span>` : '';
+        const reasonText = escapeHtml(item.reason || item.message || '发生冲突');
+        return `<li>${rowText}${codeText ? `：${codeText}` : ''}，${reasonText}</li>`;
+      });
+
+      sequenceConflictPanel.innerHTML = `
+        <div class="sequence-conflict-title">冲突明细</div>
+        <ul>${lines.join('')}</ul>
+      `;
+      sequenceConflictPanel.hidden = false;
+    }
+
+    function clearSequenceConflictPanel() {
+      if (!sequenceConflictPanel) return;
+      sequenceConflictPanel.hidden = true;
+      sequenceConflictPanel.innerHTML = '';
+    }
+
+    function getSequenceConflictReasons(mode, columns, rowCount, modeDef) {
+      const conflicts = [];
+      const codes = Array.isArray(columns?.[0]) ? columns[0] : [];
+      const seenInBatch = new Map();
+      const history = sequenceState.history[mode];
+      codes.forEach((code, index) => {
+        const row = index + 1;
+        const normalized = (code || '').trim();
+        if (!normalized) {
+          conflicts.push({ row, code: normalized, reason: '编码为空' });
+          return;
+        }
+        if (seenInBatch.has(normalized)) {
+          conflicts.push({ row, code: normalized, reason: `与第 ${seenInBatch.get(normalized)} 行重复` });
+          return;
+        }
+        seenInBatch.set(normalized, row);
+        history.forEach((entry, key) => {
+          if (entry.codes?.includes(normalized)) {
+            conflicts.push({ row, code: normalized, reason: `与历史流水 ${escapeChainKeyForDisplay(key)} 重复` });
+          }
+        });
+      });
+      if (!conflicts.length && rowCount && modeDef?.fields?.length) {
+        return conflicts;
+      }
+      return conflicts;
+    }
+
+    function checkSequenceConflictsLocally(mode, columns, rowCount, modeDef) {
+      const conflicts = getSequenceConflictReasons(mode, columns, rowCount, modeDef);
+      if (conflicts.length) {
+        return { ok: false, conflicts };
+      }
+      return { ok: true, conflicts: [] };
+    }
+
+    function commitSequenceBatchLocally(mode, columns, rowCount) {
+      const codes = Array.isArray(columns?.[0]) ? columns[0].map(code => (code || '').trim()).filter(Boolean) : [];
+      const sharedConfig = getSharedSequenceConfig();
+      const chainKey = sequenceState.activeChainKey[mode] || buildSequenceChainKey(mode, sharedConfig, sequenceState.forceNewChain[mode]);
+      const previewEntry = sequenceState.preview[mode].get(chainKey) || null;
+      const historyEntry = sequenceState.history[mode].get(chainKey) || null;
+      const entry = {
+        chainKey,
+        vendorCode: sharedConfig.vendorCode,
+        dateCode: sharedConfig.dateCode,
+        seedSerial: sharedConfig.seedSerial,
+        codes,
+        nextSerial: previewEntry?.nextSerial || historyEntry?.nextSerial || rowCount + 1,
+        rowCount,
+        createdAt: new Date().toISOString()
+      };
+      sequenceState.preview[mode].delete(chainKey);
+      sequenceState.history[mode].set(chainKey, entry);
+      sequenceState.activeChainKey[mode] = chainKey;
+      sequenceState.forceNewChain[mode] = false;
+      syncSequenceModeUi();
+      return {
+        ok: true,
+        batchId: chainKey,
+        inserted: codes.length,
+        chainKey
+      };
+    }
+
+    function normalizePreviewResult(serverPayload, fallbackPayload) {
+      const codes = coerceCodesArray(serverPayload.codes || serverPayload.serials || serverPayload.rows || serverPayload.values);
+      const chainKey = String(serverPayload.chainKey || serverPayload.batchId || fallbackPayload.chainKey || buildSequenceChainKey(fallbackPayload.labelType, fallbackPayload, fallbackPayload.resetToNewChain));
+      const firstCodeMeta = parseSeedSerial(codes[0] || fallbackPayload.seedSerial || '');
+      const nextSerial = firstCodeMeta ? firstCodeMeta.number + codes.length : codes.length + 1;
+      const chainEntry = serverPayload.chainEntry || serverPayload.entry || {
+        chainKey,
+        vendorCode: fallbackPayload.vendorCode || '',
+        dateCode: fallbackPayload.dateCode || '',
+        seedSerial: fallbackPayload.seedSerial || '',
+        codes,
+        nextSerial,
+        rowCount: codes.length,
+        createdAt: new Date().toISOString()
+      };
+      if (!codes.length) {
+        return { ok: false, error: serverPayload.error || '规则流水预览结果为空，请稍后重试。' };
+      }
+      return {
+        ok: true,
+        codes,
+        chainKey,
+        chainEntry,
+        forceNewChain: Boolean(serverPayload.forceNewChain)
+      };
+    }
+
+    function normalizeConflictPayload(serverPayload) {
+      const batches = []
+        .concat(Array.isArray(serverPayload.conflicts) ? serverPayload.conflicts : [])
+        .concat(Array.isArray(serverPayload.batchConflicts) ? serverPayload.batchConflicts : [])
+        .concat(Array.isArray(serverPayload.historyConflicts) ? serverPayload.historyConflicts : []);
+      return batches.map(normalizeConflictItem).filter(Boolean);
+    }
+
+    function normalizeCommitResult(serverPayload, fallbackPayload) {
+      if (serverPayload.ok === false) {
+        return {
+          ok: false,
+          error: serverPayload.error || '规则流水提交失败，请稍后重试。'
+        };
+      }
+
+      const batchId = serverPayload.batchId || serverPayload.commitId || sequenceState.activeChainKey[fallbackPayload.labelType] || fallbackPayload.batchId || buildSequenceChainKey(fallbackPayload.labelType, fallbackPayload, fallbackPayload.resetToNewChain);
+      const previewEntry = sequenceState.preview[fallbackPayload.labelType].get(batchId) || null;
+      sequenceState.preview[fallbackPayload.labelType].delete(batchId);
+      sequenceState.history[fallbackPayload.labelType].set(batchId, previewEntry || {
+        chainKey: batchId,
+        codes: coerceCodesArray(fallbackPayload.codes),
+        nextSerial: Number(serverPayload.inserted || serverPayload.count || fallbackPayload.rowCount || 0) + 1,
+        rowCount: Number(serverPayload.inserted || serverPayload.count || fallbackPayload.rowCount || 0) || fallbackPayload.rowCount || 0,
+        createdAt: new Date().toISOString()
+      });
+      sequenceState.activeChainKey[fallbackPayload.labelType] = batchId;
+      sequenceState.forceNewChain[fallbackPayload.labelType] = false;
+      syncSequenceModeUi();
+      return {
+        ok: true,
+        batchId,
+        inserted: Number(serverPayload.inserted || serverPayload.count || fallbackPayload.rowCount || 0) || fallbackPayload.rowCount || 0
+      };
+    }
+
+    function buildSequenceChainKey(mode, sharedConfig, forceNewChain = false) {
+      const seed = sanitizeSeedSerial(sharedConfig?.seedSerial || '');
+      const seedMeta = parseSeedSerial(seed);
+      const suffix = forceNewChain ? `#${Date.now().toString(36)}` : '';
+      return [
+        mode,
+        sanitizeDigits(sharedConfig?.vendorCode || '', 5),
+        sanitizeDigits(sharedConfig?.dateCode || '', 4),
+        seedMeta?.prefix || '',
+        seedMeta?.width || 0,
+        seedMeta?.number || 0,
+        suffix
+      ].join('|');
+    }
+
+    function buildLocalSequencePreview(mode, rowCount, sharedConfig, silent = false) {
+      const vendorCode = sanitizeDigits(sharedConfig.vendorCode || '', 5);
+      const dateCode = sanitizeDigits(sharedConfig.dateCode || '', 4);
+      if (!vendorCode || vendorCode.length !== 5) {
+        return { ok: false, error: silent ? '' : 'Vendor Code 必须是 5 位数字。' };
+      }
+      if (!dateCode || dateCode.length !== 4) {
+        return { ok: false, error: silent ? '' : 'Date Code 必须是 4 位数字。' };
+      }
+
+      const seedSerial = sanitizeSeedSerial(sharedConfig.seedSerial || '');
+      const activeEntry = getActiveRuleChainEntry(mode);
+      const chainEntry = activeEntry || null;
+      let startSerial = null;
+      let chainKey = '';
+      if (chainEntry && !sequenceState.forceNewChain[mode]) {
+        const parsed = parseSeedSerial(chainEntry.seedSerial || seedSerial);
+        if (parsed) {
+          const chainedNext = Number(chainEntry.nextSerial || parsed.number + Number(chainEntry.rowCount || 0));
+          startSerial = Number.isFinite(chainedNext) && chainedNext > 0 ? chainedNext : parsed.number;
+          chainKey = chainEntry.chainKey;
+        }
+      }
+
+      if (startSerial === null) {
+        const parsed = parseSeedSerial(seedSerial);
+        if (!parsed) {
+          return { ok: false, error: silent ? '' : '规则模式首次生成需要 Seed Serial。' };
+        }
+        startSerial = parsed.number;
+        chainKey = buildSequenceChainKey(mode, { vendorCode, dateCode, seedSerial }, sequenceState.forceNewChain[mode]);
+      }
+
+      const serialParts = parseSeedSerial(seedSerial) || parseSeedSerial(chainEntry?.seedSerial || '');
+      if (!serialParts) {
+        return { ok: false, error: silent ? '' : 'Seed Serial 需要以数字结尾，例如 00001 或 CPU0001。' };
+      }
+
+      const codes = Array.from({ length: rowCount }, (_, index) => {
+        const serialValue = formatSerialValue(serialParts.prefix, startSerial + index, serialParts.width);
+        return `${vendorCode}${dateCode}${serialValue}`;
+      });
+
+      const nextSerial = startSerial + rowCount;
+      const entry = {
+        chainKey,
+        vendorCode,
+        dateCode,
+        seedSerial: serialParts.raw,
+        serialPrefix: serialParts.prefix,
+        serialWidth: serialParts.width,
+        startSerial,
+        nextSerial,
+        codes,
+        rowCount,
+        createdAt: new Date().toISOString()
+      };
+
+      sequenceState.preview[mode].set(chainKey, entry);
+      sequenceState.activeChainKey[mode] = chainKey;
+      sequenceState.forceNewChain[mode] = false;
+
+      return {
+        ok: true,
+        codes,
+        chainKey,
+        chainEntry: entry
+      };
+    }
+
+    async function exportPdfA4() {
+      const payload = buildPdfExportPayload();
+      if (!payload.files.length) {
+        throw new Error('请先生成标签，再导出 A4 PDF。');
+      }
+
+      if (payload.files.length <= PDF_ASYNC_THRESHOLD) {
+        return exportPdfA4Sync(payload);
+      }
+
+      return startBackgroundPdfExport(payload);
+    }
+
+    async function exportPdfA4Sync(payload) {
+      const response = await fetch('/api/export-pdf-a4', {
+        method: 'POST',
+        body: buildPdfExportFormData(payload)
+      });
+
+      if (!response.ok) {
+        if ([404, 405, 410, 501, 503].includes(response.status)) {
+          throw new Error('A4 PDF 导出暂未就绪，请先升级后端。');
+        }
+        const fallbackText = await readResponseError(response, 'A4 PDF 导出暂未就绪，请先升级后端。');
+        throw new Error(fallbackText);
+      }
+
+      const blob = await response.blob();
+      return {
+        blob,
+        filename: resolvePdfDownloadFilename(response, blob)
+      };
+    }
+
+    async function startBackgroundPdfExport(payload) {
+      const session = {
+        controller: new AbortController(),
+        jobId: '',
+        total: payload.files.length,
+        chunkSize: PDF_EXPORT_CHUNK_SIZE
+      };
+      activePdfExportJob = session;
+
+      try {
+        showPdfExportProgress(true);
+        updatePdfExportProgress('创建后台任务', `正在创建会话，共 ${session.total} 张`, 0);
+
+        const startPayload = await startPdfExportJob(payload.mode, session.total, session.controller.signal);
+        session.jobId = String(startPayload.jobId || startPayload.sessionId || '').trim();
+        session.chunkSize = coercePositiveInt(startPayload.chunkSize, PDF_EXPORT_CHUNK_SIZE);
+        if (!session.chunkSize) {
+          session.chunkSize = PDF_EXPORT_CHUNK_SIZE;
+        }
+        if (!session.jobId) {
+          throw new Error('后台导出会话无效，请稍后重试。');
+        }
+
+        updatePdfExportProgress(
+          '上传中',
+          `正在分片上传，共 ${session.total} 张，每片 ${session.chunkSize} 张`,
+          0
+        );
+        await appendPdfExportChunks(session, payload.files);
+
+        updatePdfExportProgress('处理中', '已完成上传，等待后端生成文件', 100);
+        await sealPdfExportJob(session.jobId, session.controller.signal);
+        const readyPayload = await pollPdfJobStatus(session, session.controller.signal);
+
+        updatePdfExportProgress(
+          formatPdfJobStage(readyPayload.status),
+          readyPayload.message || buildPdfJobDetail(readyPayload),
+          readyPayload.progress
+        );
+
+        updatePdfExportProgress('下载中', '正在获取导出文件', 100);
+        const downloadResponse = await fetchPdfExportDownload(session.jobId, session.controller.signal);
+        const blob = await downloadResponse.blob();
+        return {
+          blob,
+          filename: resolvePdfDownloadFilename(downloadResponse, blob)
+        };
+      } catch (err) {
+        if (!isAbortError(err)) {
+          console.error(err);
+        }
+        await abortRemotePdfExport(session.jobId);
+        throw err;
+      } finally {
+        if (activePdfExportJob === session) {
+          activePdfExportJob = null;
+        }
+      }
+    }
+
+    async function startPdfExportJob(mode, total, signal) {
+      const response = await fetch('/api/export-pdf-a4/jobs/start', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ mode, total }),
+        signal
+      });
+      const payload = await response.json().catch(() => ({}));
+
+      if (!response.ok || payload?.ok === false) {
+        if ([404, 405, 410, 501, 503].includes(response.status)) {
+          throw new Error('A4 PDF 后台导出暂未就绪，请先升级后端。');
+        }
+        throw new Error(payload?.error || payload?.message || await readResponseError(response, '后台导出启动失败，请稍后重试。'));
+      }
+
+      return payload;
+    }
+
+    async function appendPdfExportChunks(session, files) {
+      const total = Math.max(0, Number(session.total) || files.length);
+      const chunkSize = Math.max(1, Number(session.chunkSize) || PDF_EXPORT_CHUNK_SIZE);
+      let uploaded = 0;
+
+      while (uploaded < total) {
+        if (session.controller.signal.aborted) {
+          throw createAbortError();
+        }
+
+        const chunk = files.slice(uploaded, uploaded + chunkSize);
+        const responsePayload = await appendPdfExportChunk(session.jobId, chunk, session.controller.signal);
+        uploaded += chunk.length;
+
+        const normalized = normalizePdfJobPayload(responsePayload, {
+          total,
+          uploaded,
+          processed: 0,
+          progress: total > 0 ? Math.round((uploaded / total) * 100) : 0,
+          status: 'uploading'
+        });
+        updatePdfExportProgress(
+          '上传中',
+          buildPdfJobDetail(normalized, total),
+          normalized.progress
+        );
+      }
+    }
+
+    async function appendPdfExportChunk(jobId, chunk, signal) {
+      const endpoint = `/api/export-pdf-a4/jobs/${encodeURIComponent(jobId)}/append`;
+      const uploadWithField = async fieldName => {
+        const formData = new FormData();
+        chunk.forEach(item => {
+          formData.append(fieldName, item.blob, item.filename);
+        });
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          body: formData,
+          signal
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || payload?.ok === false) {
+          throw new Error(payload?.error || payload?.message || await readResponseError(response, '分片上传失败，请稍后重试。'));
+        }
+        return payload;
+      };
+
+      try {
+        return await uploadWithField('images');
+      } catch (err) {
+        if (!shouldRetryPdfUploadWithFiles(err)) {
+          throw err;
+        }
+        return uploadWithField('files');
+      }
+    }
+
+    async function sealPdfExportJob(jobId, signal) {
+      const response = await fetch(`/api/export-pdf-a4/jobs/${encodeURIComponent(jobId)}/seal`, {
+        method: 'POST',
+        signal
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload?.ok === false) {
+        if ([404, 405, 410, 501, 503].includes(response.status)) {
+          throw new Error('A4 PDF 后台导出暂未就绪，请先升级后端。');
+        }
+        throw new Error(payload?.error || payload?.message || await readResponseError(response, '提交后台处理失败，请稍后重试。'));
+      }
+      return payload;
+    }
+
+    async function pollPdfJobStatus(session, signal) {
+      const jobId = session.jobId;
+      const total = Math.max(0, Number(session.total) || 0);
+      while (true) {
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
+
+        const response = await fetch(`/api/export-pdf-a4/jobs/${encodeURIComponent(jobId)}/status`, {
+          method: 'GET',
+          signal
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || payload?.ok === false) {
+          if ([404, 405, 410, 501, 503].includes(response.status)) {
+            throw new Error('A4 PDF 后台导出暂未就绪，请先升级后端。');
+          }
+          throw new Error(payload?.error || payload?.message || await readResponseError(response, '后台导出状态查询失败，请稍后重试。'));
+        }
+
+        const normalized = normalizePdfJobPayload(payload, {
+          total,
+          uploaded: 0,
+          processed: 0,
+          progress: 0,
+          status: 'processing'
+        });
+        updatePdfExportProgress(
+          formatPdfJobStage(normalized.status),
+          buildPdfJobDetail(normalized, total),
+          normalized.progress
+        );
+
+        if (normalized.status === 'ready') {
+          return normalized;
+        }
+
+        if (normalized.status === 'error') {
+          throw new Error(normalized.message || '后台导出失败，请稍后重试。');
+        }
+
+        if (normalized.status === 'aborted') {
+          throw new Error(normalized.message || '后台导出已取消。');
+        }
+
+        await sleep(PDF_EXPORT_POLL_INTERVAL_MS, signal);
+      }
+    }
+
+    async function fetchPdfExportDownload(jobId, signal) {
+      const response = await fetch(`/api/export-pdf-a4/jobs/${encodeURIComponent(jobId)}/download`, {
+        method: 'GET',
+        signal
+      });
+      if (!response.ok) {
+        if ([404, 405, 410, 501, 503].includes(response.status)) {
+          throw new Error('A4 PDF 后台导出暂未就绪，请先升级后端。');
+        }
+        throw new Error(await readResponseError(response, 'A4 PDF 下载失败，请稍后重试。'));
+      }
+      return response;
+    }
+
+    async function abortRemotePdfExport(jobId) {
+      if (!jobId) return;
+      try {
+        await fetch(`/api/export-pdf-a4/jobs/${encodeURIComponent(jobId)}/abort`, {
+          method: 'POST',
+          keepalive: true
+        });
+      } catch (_) {}
+    }
+
+    function abortActivePdfExport() {
+      const session = activePdfExportJob;
+      if (!session) return;
+      if (session.controller && !session.controller.signal.aborted) {
+        session.controller.abort();
+      }
+      if (session.jobId) {
+        void abortRemotePdfExport(session.jobId);
+      }
+    }
+
+    function buildPdfExportPayload() {
+      return {
+        mode: activeMode,
+        files: latestGeneratedLabels.slice()
+      };
+    }
+
+    function buildPdfExportFormData(payload) {
+      const formData = new FormData();
+      formData.append('mode', payload.mode);
+      formData.append('exportFormat', 'a4');
+      formData.append('labelCount', String(payload.files.length));
+      formData.append('pageSize', 'A4');
+      payload.files.forEach(item => {
+        formData.append('images', item.blob, item.filename);
+      });
+      return formData;
+    }
+
+    function normalizePdfJobPayload(payload, fallback = {}) {
+      const rawStatus = String(payload?.status || fallback.status || '').trim().toLowerCase();
+      const total = coercePositiveInt(payload?.total, fallback.total);
+      const uploaded = coercePositiveInt(payload?.uploaded, fallback.uploaded);
+      const processed = coercePositiveInt(payload?.processed, fallback.processed);
+      const percentFromPayload = Number(payload?.progress);
+      const progress = Number.isFinite(percentFromPayload)
+        ? clampPercent(percentFromPayload)
+        : clampPercent(
+          total > 0
+            ? ((processed > 0 ? processed : uploaded) / total) * 100
+            : fallback.progress
+        );
+
+      return {
+        ok: payload?.ok !== false,
+        status: rawStatus || 'processing',
+        total,
+        uploaded,
+        processed,
+        progress,
+        message: String(payload?.message || payload?.error || fallback.message || '').trim()
+      };
+    }
+
+    function buildPdfJobDetail(jobState, totalHint = 0) {
+      const total = coercePositiveInt(jobState?.total, totalHint);
+      const uploaded = coercePositiveInt(jobState?.uploaded, 0);
+      const processed = coercePositiveInt(jobState?.processed, 0);
+      const status = String(jobState?.status || '').trim().toLowerCase();
+
+      if (status === 'uploading') {
+        return total > 0 ? `已上传 ${uploaded}/${total} 张` : `已上传 ${uploaded} 张`;
+      }
+      if (status === 'processing') {
+        return total > 0 ? `后端处理中 ${processed || uploaded}/${total} 张` : '后端处理中';
+      }
+      if (status === 'ready') {
+        return '文件已生成，正在准备下载';
+      }
+      if (status === 'aborted') {
+        return '导出已取消';
+      }
+      if (status === 'error') {
+        return jobState?.message || '后台导出失败';
+      }
+      return jobState?.message || '正在处理导出任务';
+    }
+
+    function formatPdfJobStage(status) {
+      switch (String(status || '').trim().toLowerCase()) {
+        case 'uploading':
+          return '上传中';
+        case 'processing':
+          return '处理中';
+        case 'ready':
+          return '准备下载';
+        case 'error':
+          return '导出失败';
+        case 'aborted':
+          return '已取消';
+        default:
+          return '导出中';
+      }
+    }
+
+    function resolvePdfDownloadFilename(response, blob) {
+      const contentDisposition = response?.headers?.get('content-disposition') || '';
+      const contentType = response?.headers?.get('content-type') || blob?.type || '';
+      return extractDownloadFilename(contentDisposition) || buildPdfName(contentType);
+    }
+
+    function setExportButtonsBusy(isBusy) {
+      exportButtonsForcedBusy = Boolean(isBusy);
+      updateExportButtonsState();
+    }
+
+    function updateExportButtonsState() {
+      const hasLabels = latestGeneratedLabels.length > 0;
+      const disabled = exportButtonsForcedBusy || Boolean(activePdfExportJob) || !hasLabels;
+      exportZipBtn.disabled = disabled;
+      exportPdfBtn.disabled = disabled;
+    }
+
+    function showPdfExportProgress(visible) {
+      if (!exportProgress) return;
+      exportProgress.hidden = !visible;
+      exportProgress.setAttribute('aria-busy', visible ? 'true' : 'false');
+    }
+
+    function resetPdfExportProgress() {
+      if (!exportProgress) return;
+      showPdfExportProgress(false);
+      updatePdfExportProgress('准备导出', '等待开始', 0);
+    }
+
+    function updatePdfExportProgress(stage, detail, percent) {
+      if (!exportProgress) return;
+      const safePercent = clampPercent(percent);
+      if (exportProgressStage) {
+        exportProgressStage.textContent = stage || '导出中';
+      }
+      if (exportProgressDetail) {
+        exportProgressDetail.textContent = detail || '';
+      }
+      if (exportProgressPercent) {
+        exportProgressPercent.textContent = `${safePercent}%`;
+      }
+      if (exportProgressTrack) {
+        exportProgressTrack.setAttribute('aria-valuenow', String(safePercent));
+      }
+      if (exportProgressBar) {
+        exportProgressBar.style.width = `${safePercent}%`;
+      }
+      if (safePercent >= 100 && detail === undefined) {
+        showPdfExportProgress(true);
+      }
+    }
+
+    function shouldRetryPdfUploadWithFiles(err) {
+      const message = String(err?.message || '');
+      return /images|files|multipart|form data|form-data|字段|参数|missing|invalid/i.test(message);
+    }
+
+    function coercePositiveInt(value, fallback = 0) {
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        return Math.max(0, Number(fallback) || 0);
+      }
+      return Math.floor(parsed);
+    }
+
+    function clampPercent(value) {
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed)) return 0;
+      return Math.max(0, Math.min(100, Math.round(parsed)));
+    }
+
+    function createAbortError() {
+      const err = new Error('导出已取消。');
+      err.name = 'AbortError';
+      return err;
+    }
+
+    function isAbortError(err) {
+      return err?.name === 'AbortError' || /aborted|cancelled|canceled|取消/i.test(String(err?.message || ''));
+    }
+
+    function sleep(ms, signal) {
+      return new Promise((resolve, reject) => {
+        const delay = Math.max(0, Number(ms) || 0);
+        let timerId = null;
+        const onAbort = () => {
+          if (timerId !== null) {
+            clearTimeout(timerId);
+          }
+          reject(createAbortError());
+        };
+        timerId = setTimeout(() => {
+          if (signal) {
+            signal.removeEventListener('abort', onAbort);
+          }
+          resolve();
+        }, delay);
+
+        if (!signal) {
+          return;
+        }
+        if (signal.aborted) {
+          clearTimeout(timerId);
+          reject(createAbortError());
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+
+    function buildPdfName(mimeType = 'application/pdf') {
+      const now = new Date();
+      const pad = value => String(value).padStart(2, '0');
+      const suffix = String(mimeType || '').includes('zip') ? 'zip' : 'pdf';
+      return `labels-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.${suffix}`;
+    }
+
+    function rowsToSerialParts(codes) {
+      return Array.isArray(codes) ? codes.map(code => parseSeedSerial(code)).filter(Boolean) : [];
+    }
+
+    function buildSerialMeta(serialParts) {
+      return serialParts.map(part => ({
+        prefix: part.prefix,
+        number: part.number,
+        width: part.width,
+        raw: part.raw
+      }));
+    }
+
+    function coerceCodesArray(value) {
+      if (!Array.isArray(value)) return [];
+      return value.map(item => {
+        if (item == null) return '';
+        if (typeof item === 'string') return item.trim();
+        if (typeof item === 'object') {
+          return String(item.code || item.value || item.serial || item.text || '').trim();
+        }
+        return String(item).trim();
+      }).filter(Boolean);
+    }
+
+    function normalizeConflictItem(item) {
+      if (!item) return null;
+      const row = Number(item.row || item.index || item.line || 0);
+      const code = String(item.code || item.value || item.serial || '').trim();
+      const reason = String(item.reason || item.message || item.detail || '发生冲突').trim();
+      return {
+        row: Number.isFinite(row) && row > 0 ? row : undefined,
+        code,
+        reason
+      };
+    }
+
+    function sanitizeDigits(value, maxLength) {
+      return String(value || '')
+        .replace(/\D+/g, '')
+        .slice(0, maxLength);
+    }
+
+    function sanitizeSeedSerial(value) {
+      return String(value || '')
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, '');
+    }
+
+    function parseSeedSerial(value) {
+      const text = sanitizeSeedSerial(value);
+      const match = text.match(/^(.*?)(\d+)$/);
+      if (!match) return null;
+      return {
+        raw: text,
+        prefix: match[1] || '',
+        number: Number(match[2]),
+        width: match[2].length
+      };
+    }
+
+    function formatSerialValue(prefix, number, width) {
+      return `${prefix || ''}${String(Math.max(0, Number(number) || 0)).padStart(Math.max(1, Number(width) || 1), '0')}`;
+    }
+
+    function escapeChainKeyForDisplay(chainKey) {
+      return String(chainKey || '')
+        .split('|')
+        .slice(1, 4)
+        .filter(Boolean)
+        .join('/');
+    }
+
+    function isBackendCompatibilityError(err) {
+      const message = String(err?.message || '');
+      return /404|405|501|503|not found|temporarily unavailable|failed to fetch/i.test(message);
+    }
+
+    function isCompatibilityStatus(status) {
+      return [404, 405, 410, 501, 503].includes(Number(status));
+    }
+
+    async function postJson(url, body) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(body)
+        });
+        const payload = await response.json().catch(() => ({}));
+        return { response, payload };
+      } catch (err) {
+        throw err;
+      }
+    }
+
+    async function readResponseError(response, fallbackText) {
+      try {
+        const payload = await response.json();
+        if (payload && typeof payload === 'object' && payload.error) {
+          return payload.error;
+        }
+      } catch (_) {}
+
+      try {
+        const text = await response.text();
+        if (text) return text;
+      } catch (_) {}
+
+      return fallbackText;
+    }
+
     function renderMode(mode) {
       saveActiveModeState();
       activeMode = mode;
@@ -335,10 +1628,10 @@
       });
 
       const modeDef = modeDefs[mode];
-      vdWrapper.classList.toggle('hidden', !modeDef.showVD);
       updateImportTemplateLabel(modeDef.name);
 
       inputsWrapper.innerHTML = '';
+      const isRuleMode = getSequenceMode() === SEQUENCE_MODE_RULE;
       modeDef.fields.forEach((field, index) => {
         const clone = inputTpl.content.cloneNode(true);
         const labelEl = clone.querySelector('strong');
@@ -349,6 +1642,8 @@
         labelEl.textContent = field.label;
         textareaEl.placeholder = field.placeholder || field.label;
         textareaEl.value = currentValue;
+        textareaEl.readOnly = isRuleMode && index === 0;
+        textareaEl.classList.toggle('sequence-readonly', isRuleMode && index === 0);
 
         textareaEl.addEventListener('input', () => {
           if (field.upperCase) {
@@ -368,6 +1663,9 @@
           modeState[mode].fields[index] = textareaEl.value;
           if (mode === activeMode) {
             updateEstimateText();
+            if (!sequencePreviewSyncLocked && getSequenceMode() === SEQUENCE_MODE_RULE && index > 0) {
+              scheduleRuleSequencePreview();
+            }
           }
         });
 
@@ -380,10 +1678,13 @@
       appendComplianceCard(mode, modeState[mode].compliance);
       message.hidden = true;
       message.textContent = '';
+      clearSequenceConflictPanel();
       results.innerHTML = '';
       clearGeneratedLabels();
       updatePreviewSummary(0);
-      exportZipBtn.disabled = true;
+      updateExportButtonsState();
+      resetPdfExportProgress();
+      syncSequenceModeUi();
       updateEstimateText();
     }
 
@@ -524,7 +1825,11 @@
       updateEstimateText();
       results.innerHTML = '';
       clearGeneratedLabels();
-      exportZipBtn.disabled = true;
+      updateExportButtonsState();
+      resetPdfExportProgress();
+      if (getSequenceMode() === SEQUENCE_MODE_RULE) {
+        scheduleRuleSequencePreview();
+      }
     }
 
     function downloadImportTemplate() {
@@ -681,7 +1986,7 @@
         const descRaw = (descCol[i] || '').trim();
         const fourLValue = fourLRaw.toUpperCase();
         const fourLCode = fourLValue ? `4L${fourLValue}` : '';
-        const vdFixed = vdInput.value.trim();
+        const vdFixed = sanitizeDigits(vendorCodeInput?.value || sequenceState.vendorCode, 5);
 
         if (!boxRaw || !pnRaw || !qtyRaw || !mpnRaw) {
           showError(`第 ${i + 1} 行缺少必填项（BOX ID / P/N / QTY / MPN）。`);
@@ -924,7 +2229,7 @@
         const refBase = stripCodePrefix((refCol[i] || '').trim().toUpperCase(), 'R');
 
         if (!sBase || !pBase || !qtyBase || !mpnBase || !dateBase || !lotBase || !makerBase || !cooBase || !refBase) {
-          showError(`第 ${i + 1} 行缺少必填项（P2 / Mitac PN / QTY / MPN / DATE / Lot / Manufacturer / 4L / REF）。`);
+          showError(`第 ${i + 1} 行缺少必填项（P2 / PN / QTY / MPN / DATE / Lot / Manufacturer / 4L / REF）。`);
           return;
         }
 
@@ -1038,7 +2343,7 @@
         );
 
         const sLine = fitTextLine(ictx, `(S)P2 : ${sBase}`, pxW(186.0));
-        const pLine = fitTextLine(ictx, `(P)Mitac PN : ${pBase}`, pxW(186.0));
+        const pLine = fitTextLine(ictx, `(P)PN : ${pBase}`, pxW(186.0));
         const mpnLine = fitTextLine(ictx, `(1P)MPN(QVL) : ${mpnBase}`, pxW(186.0));
         const dateLine = fitTextLine(ictx, `(9D)DATE : ${dateBase}`, pxW(102.0));
         const lotLine = fitTextLine(ictx, `(1T)Lot No. : ${lotBase}`, pxW(112.0));
@@ -1331,17 +2636,43 @@
       return text;
     }
 
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     function buildZipName() {
       const now = new Date();
       const pad = value => String(value).padStart(2, '0');
       return `labels-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.zip`;
     }
 
+    function extractDownloadFilename(contentDisposition) {
+      const header = String(contentDisposition || '');
+      if (!header) return '';
+
+      const utf8Match = header.match(/filename\*=UTF-8''([^;]+)/i);
+      if (utf8Match?.[1]) {
+        try {
+          return decodeURIComponent(utf8Match[1].trim());
+        } catch (_) {
+          return utf8Match[1].trim();
+        }
+      }
+
+      const plainMatch = header.match(/filename=\"?([^\";]+)\"?/i);
+      return plainMatch?.[1] ? plainMatch[1].trim() : '';
+    }
+
     function downloadBlob(blob, filename) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = filename;
+      a.download = filename || buildPdfName(blob?.type || '');
       a.rel = 'noopener';
       document.body.appendChild(a);
       a.click();

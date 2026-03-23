@@ -1,14 +1,23 @@
 import io
+import tempfile
 import unittest
+import warnings
+from pathlib import Path
 
 from app.main import create_app
+
+warnings.filterwarnings("ignore", category=ResourceWarning)
 
 
 class ImportTableApiTests(unittest.TestCase):
     def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
         app = create_app()
-        app.config.update(TESTING=True)
+        app.config.update(TESTING=True, CODE_REGISTRY_PATH=str(Path(self._tmpdir.name) / 'code_registry.db'))
         self.client = app.test_client()
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
 
     def test_box_csv_import_returns_columns(self):
         csv_text = (
@@ -65,7 +74,7 @@ class ImportTableApiTests(unittest.TestCase):
 
     def test_p2_csv_import_returns_columns(self):
         csv_text = (
-            'P2,Mitac PN,QTY,MPN (QVL),DATE,Lot No.,Manufacturer,4L,REF\n'
+            'P2,PN,QTY,MPN (QVL),DATE,Lot No.,Manufacturer,4L,REF\n'
             '359111500401FA,271061220106,4000,RC0402FR-0722RL,1504,150411A,YAGEO,TW,R0000000\n'
         )
         response = self.client.post(

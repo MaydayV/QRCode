@@ -37,6 +37,16 @@ class ExportPdfA4Tests(unittest.TestCase):
         self.assertIn(b"%%EOF", pdf_bytes)
         self.assertEqual(len(re.findall(rb"/Type /Page(?!s)", pdf_bytes)), 2)
 
+    def test_build_a4_pdf_mini_paginates_after_eighteen_labels(self):
+        images = [_png_bytes() for _ in range(19)]
+
+        pdf_bytes = build_a4_pdf("mini", images, options={"title": "MINI export"})
+
+        self.assertIsInstance(pdf_bytes, bytes)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        self.assertIn(b"%%EOF", pdf_bytes)
+        self.assertEqual(len(re.findall(rb"/Type /Page(?!s)", pdf_bytes)), 2)
+
     def test_build_a4_pdf_from_paths_box_paginates_after_eight_labels(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = []
@@ -56,6 +66,7 @@ class ExportPdfA4Tests(unittest.TestCase):
         self.assertTrue(should_rotate_image_for_layout("box", image_width=1700, image_height=2368))
         self.assertFalse(should_rotate_image_for_layout("box", image_width=3200, image_height=2300))
         self.assertFalse(should_rotate_image_for_layout("p2", image_width=1700, image_height=2368))
+        self.assertFalse(should_rotate_image_for_layout("mini", image_width=1700, image_height=2368))
 
 
 if __name__ == "__main__":

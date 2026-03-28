@@ -14,8 +14,8 @@ for file in "$ROOT"/*.html; do
   [[ -f "$file" ]] || continue
   HTML_ARGS+=(--add-data "$file:.")
 done
-if [[ -f "$ROOT/app/templates/index.html" ]]; then
-  HTML_ARGS+=(--add-data "$ROOT/app/templates/index.html:app/templates")
+if [[ -d "$ROOT/app/templates" ]]; then
+  HTML_ARGS+=(--add-data "$ROOT/app/templates:app/templates")
 fi
 if [[ -d "$ROOT/app/static" ]]; then
   HTML_ARGS+=(--add-data "$ROOT/app/static:app/static")

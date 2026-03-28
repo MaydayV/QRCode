@@ -12,7 +12,7 @@ set "HTML1=%ROOT%\\index_v1.0.html"
 set "HTML2=%ROOT%\\index_v2.0.html"
 set "HTML3=%ROOT%\\index_v3.0.html"
 set "HTML4=%ROOT%\\双击运行直接使用.html"
-set "TPL=%ROOT%\\app\\templates\\index.html"
+set "TPL=%ROOT%\\app\\templates"
 set "STATIC=%ROOT%\\app\\static"
 set "ENTRY=%ROOT%\\run.py"
 

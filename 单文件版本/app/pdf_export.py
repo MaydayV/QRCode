@@ -38,10 +38,12 @@ class LayoutSpec:
 
 BOX_LAYOUT = LayoutSpec(mode="box", columns=2, rows=4, cell_width_mm=100.0, cell_height_mm=60.0)
 P2_LAYOUT = LayoutSpec(mode="p2", columns=4, rows=8, cell_width_mm=50.0, cell_height_mm=30.0)
+MINI_LAYOUT = LayoutSpec(mode="mini", columns=3, rows=6, cell_width_mm=60.0, cell_height_mm=40.0)
 
 LAYOUTS: dict[str, LayoutSpec] = {
     BOX_LAYOUT.mode: BOX_LAYOUT,
     P2_LAYOUT.mode: P2_LAYOUT,
+    MINI_LAYOUT.mode: MINI_LAYOUT,
 }
 
 DEFAULT_STROKE_COLOR = (0.72, 0.72, 0.72)
@@ -245,6 +247,7 @@ def _build_a4_pdf(
     The PDF uses fixed grid layouts for the supported modes:
     - box: 2 x 4 labels, each 100 x 60 mm
     - p2: 4 x 8 labels, each 50 x 30 mm
+    - mini: 3 x 6 labels, each 60 x 40 mm
     """
 
     normalized_mode = _normalize_mode(mode)

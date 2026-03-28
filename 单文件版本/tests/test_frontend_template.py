@@ -32,6 +32,13 @@ class FrontendTemplateTests(unittest.TestCase):
         response.close()
         return data
 
+    def _get_mini_app_js(self):
+        response = self.client.get('/static/js/mini_app.js')
+        self.assertEqual(response.status_code, 200)
+        data = response.get_data(as_text=True)
+        response.close()
+        return data
+
     def test_index_uses_external_assets(self):
         html = self._get_index_html()
         self.assertIn('<link rel="stylesheet" href="/static/css/app.css">', html)
@@ -54,6 +61,7 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn('class="intro-panel"', html)
         self.assertIn('离线运行，不联网', html)
         self.assertIn('功能亮点', html)
+        self.assertIn('id="openMiniLabelPageBtn"', html)
 
     def test_shutdown_button_is_in_form_actions_and_export_in_results_header(self):
         html = self._get_index_html()
@@ -237,6 +245,25 @@ class FrontendTemplateTests(unittest.TestCase):
         response = client.post('/api/shutdown')
         self.assertEqual(response.status_code, 200)
         self.assertTrue(app.config["SERVER_CONTROLLER"].shutdown_called.wait(0.2))
+
+    def test_mini_label_page_uses_own_template_assets(self):
+        response = self.client.get('/mini-label')
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        response.close()
+
+        self.assertIn('普通物料小标签生成', html)
+        self.assertIn('id="miniImportDataBtn"', html)
+        self.assertIn('id="miniForm"', html)
+        self.assertIn('<link rel="stylesheet" href="/static/css/mini_app.css">', html)
+        self.assertIn('<script src="/static/js/mini_app.js" defer></script>', html)
+
+    def test_mini_label_pn_has_barcode_and_compact_lower_sections(self):
+        js = self._get_mini_app_js()
+        self.assertIn('const pnBarcode = await makeBarcode(pn', js)
+        self.assertIn('drawBarcodeNoStretch(', js)
+        self.assertIn('const section2H = Math.round(innerH * 0.18);', js)
+        self.assertNotIn('ctx.moveTo(margin, split2Y);', js)
 
 
 if __name__ == '__main__':

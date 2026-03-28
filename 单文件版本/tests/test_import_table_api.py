@@ -94,6 +94,28 @@ class ImportTableApiTests(unittest.TestCase):
         self.assertEqual(payload['columns'][4], ['1504'])
         self.assertEqual(payload['columns'][8], ['R0000000'])
 
+    def test_mini_csv_import_returns_columns(self):
+        csv_text = (
+            'PN,QTY,MPN (QVL)\n'
+            '271061220106,4000,RC0402FR-0722RL\n'
+        )
+        response = self.client.post(
+            '/api/import-table',
+            data={
+                'mode': 'mini',
+                'file': (io.BytesIO(csv_text.encode('utf-8')), 'mini.csv'),
+            },
+            content_type='multipart/form-data',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['rowCount'], 1)
+        self.assertEqual(payload['columns'][0], ['271061220106'])
+        self.assertEqual(payload['columns'][1], ['4000'])
+        self.assertEqual(payload['columns'][2], ['RC0402FR-0722RL'])
+
     def test_import_rejects_invalid_header_order(self):
         csv_text = (
             'BOX ID,QTY,P/N,MPN (QVL),Maker,4L,MITAC P/N description\n'

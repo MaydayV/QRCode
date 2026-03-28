@@ -39,6 +39,11 @@ FRONTEND_TEMPLATE_FILES = [
     Path("templates/index.html"),
 ]
 
+MINI_FRONTEND_TEMPLATE_FILES = [
+    Path("app/templates/mini_label.html"),
+    Path("templates/mini_label.html"),
+]
+
 PREFERRED_HTML_FILES = [
     "双击运行直接使用.html",
     "index_v3.0.html",
@@ -71,6 +76,11 @@ IMPORT_HEADERS_BY_MODE: dict[str, list[str]] = {
         "Manufacturer",
         "4L",
         "REF",
+    ],
+    "mini": [
+        "PN",
+        "QTY",
+        "MPN (QVL)",
     ],
 }
 
@@ -157,6 +167,15 @@ def default_frontend_file() -> Path:
     if files:
         return files[0]
     raise FileNotFoundError("No HTML frontend file found in the project root.")
+
+
+def mini_frontend_file() -> Path:
+    root = project_root()
+    for rel in MINI_FRONTEND_TEMPLATE_FILES:
+        candidate = root / rel
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError("No mini label HTML frontend file found in the project root.")
 
 
 def available_html_files() -> list[Path]:
@@ -439,6 +458,10 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
     def index() -> Response:
         return _render_html_file(default_frontend_file())
 
+    @app.get("/mini-label")
+    def mini_label_page() -> Response:
+        return _render_html_file(mini_frontend_file())
+
     @app.get("/<path:filename>")
     def html_pages(filename: str) -> Response:
         root = project_root()
@@ -535,27 +558,28 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
                 columns[idx].append(value)
 
         conflicts: list[dict[str, Any]] = []
-        try:
-            registry = _code_registry_for_app(app)
-            conflict_payload = registry.check_conflicts(mode, columns[0] if columns else [])
-            for item in conflict_payload["batchConflicts"]:
-                conflicts.append(
-                    {
-                        "row": item["row"] + 1,
-                        "code": item["code"],
-                        "reason": item["reason"],
-                    }
-                )
-            for item in conflict_payload["historyConflicts"]:
-                conflicts.append(
-                    {
-                        "row": item["row"] + 1,
-                        "code": item["code"],
-                        "reason": item["reason"],
-                    }
-                )
-        except Exception:
-            conflicts = []
+        if mode in {"box", "p2"}:
+            try:
+                registry = _code_registry_for_app(app)
+                conflict_payload = registry.check_conflicts(mode, columns[0] if columns else [])
+                for item in conflict_payload["batchConflicts"]:
+                    conflicts.append(
+                        {
+                            "row": item["row"] + 1,
+                            "code": item["code"],
+                            "reason": item["reason"],
+                        }
+                    )
+                for item in conflict_payload["historyConflicts"]:
+                    conflicts.append(
+                        {
+                            "row": item["row"] + 1,
+                            "code": item["code"],
+                            "reason": item["reason"],
+                        }
+                    )
+            except Exception:
+                conflicts = []
 
         return jsonify(
             {

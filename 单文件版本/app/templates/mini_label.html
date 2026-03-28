@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>普通物料小标签生成 · Box Label Generator</title>
+  <link rel="stylesheet" href="/static/css/mini_app.css">
+</head>
+<body>
+  <main class="mini-app">
+    <header class="mini-header">
+      <div class="mini-title-wrap">
+        <h1>普通物料小标签生成</h1>
+        <p>适用于通用物料标签，三字段批量生成（无条码）。</p>
+      </div>
+      <div class="mini-header-actions">
+        <a class="btn-soft" href="/">返回主页面</a>
+      </div>
+    </header>
+
+    <section class="mini-import-row">
+      <button type="button" id="miniImportDataBtn" class="btn-soft">
+        <span class="icon">📥</span>
+        导入 Excel/CSV
+      </button>
+      <button type="button" id="miniImportTemplateLink" class="import-template-link">下载示例模板（CSV）</button>
+      <input id="miniImportFileInput" type="file" accept='.xlsx,.xls,.xlsm,.csv' hidden>
+    </section>
+
+    <form id="miniForm" class="mini-form">
+      <div class="mini-inputs" id="miniInputs"></div>
+      <div class="mini-actions">
+        <p id="miniEstimateText" class="mini-estimate">预计生成：-</p>
+        <button type="submit" class="btn-primary">
+          <span class="icon">📄</span>
+          生成标签
+        </button>
+      </div>
+    </form>
+
+    <div id="miniMessage" class="error" hidden></div>
+
+    <section class="mini-results-wrapper">
+      <div class="mini-results-header">
+        <div class="mini-results-title">输出结果</div>
+        <div class="mini-results-actions">
+          <button type="button" id="miniExportZipBtn" class="btn-soft" disabled>
+            <span class="icon">🗜️</span>
+            一键导出 ZIP
+          </button>
+          <button type="button" id="miniExportPdfBtn" class="btn-soft" disabled>
+            <span class="icon">📑</span>
+            A4 PDF 导出
+          </button>
+        </div>
+      </div>
+      <div id="miniPreviewSummary" class="preview-summary" hidden></div>
+      <section id="miniResults" class="mini-results"></section>
+    </section>
+
+    <template id="miniInputTemplate">
+      <label>
+        <strong>序列输入</strong>
+        <textarea class="mini-textarea" placeholder="每行一条"></textarea>
+      </label>
+    </template>
+  </main>
+
+  <script src="/static/js/mini_app.js" defer></script>
+</body>
+</html>

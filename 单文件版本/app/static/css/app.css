@@ -377,6 +377,23 @@
       width: fit-content;
     }
 
+    .mini-nav-btn {
+      text-decoration: none;
+      color: #1f4fc6;
+      border-color: #c9d8fb;
+      background: linear-gradient(145deg, #f8fbff 0%, #eef4ff 100%);
+      font-weight: 650;
+      padding: 9px 16px;
+      align-self: center;
+      white-space: nowrap;
+    }
+
+    .mini-nav-btn:hover {
+      color: #1647bf;
+      border-color: #9cb9f6;
+      box-shadow: 0 8px 16px rgba(51, 112, 255, 0.16);
+    }
+
     .mode-tab {
       border: 1px solid transparent;
       background: #edf4ff;

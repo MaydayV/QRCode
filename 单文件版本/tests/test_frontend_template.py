@@ -63,6 +63,13 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn('功能亮点', html)
         self.assertIn('id="openMiniLabelPageBtn"', html)
 
+    def test_mini_label_entry_is_floating_top_right(self):
+        css = self._get_app_css()
+        self.assertIn('.mini-nav-btn {', css)
+        self.assertIn('position: fixed;', css)
+        self.assertIn('top: 16px;', css)
+        self.assertIn('right: 20px;', css)
+
     def test_shutdown_button_is_in_form_actions_and_export_in_results_header(self):
         html = self._get_index_html()
         form_html = html.split('<form id="codeForm">', 1)[1].split('</form>', 1)[0]

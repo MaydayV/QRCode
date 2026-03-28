@@ -384,7 +384,10 @@
       background: linear-gradient(145deg, #f8fbff 0%, #eef4ff 100%);
       font-weight: 650;
       padding: 9px 16px;
-      align-self: center;
+      position: fixed;
+      top: 16px;
+      right: 20px;
+      z-index: 1200;
       white-space: nowrap;
     }
 
@@ -1294,6 +1297,12 @@
     }
 
     @media (max-width: 900px) {
+      .mini-nav-btn {
+        top: auto;
+        right: 12px;
+        bottom: 12px;
+      }
+
       .mode-toolbar {
         flex-direction: column;
         align-items: stretch;

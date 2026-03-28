@@ -176,6 +176,11 @@ class FrontendTemplateTests(unittest.TestCase):
         self.assertIn('applyRuleModeDerivedColumns(modeDef, textareas)', js)
         self.assertIn('.field-hidden-by-rule', css)
 
+    def test_mpn_chinese_validation_marker_exists(self):
+        js = self._get_app_js()
+        self.assertIn('function validateMpnEncoding(modeDef, columns, textareas)', js)
+        self.assertIn('MPN (QVL) 是编码字段，不支持中文', js)
+
     def test_index_contains_startup_policy_modal(self):
         html = self._get_index_html()
         js = self._get_app_js()

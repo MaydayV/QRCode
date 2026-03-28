@@ -399,6 +399,10 @@
         }
       }
 
+      if (!validateMpnEncoding(modeDef, dataColumns, textareas)) {
+        return;
+      }
+
       const compliance = getComplianceSelection(activeMode);
       modeState[activeMode].compliance = compliance;
 
@@ -2937,6 +2941,41 @@
         .replace(/[‘’]/g, "'");
     }
 
+    function isCode128AsciiText(text) {
+      return /^[\x20-\x7E]+$/.test(String(text || ''));
+    }
+
+    function validateMpnEncoding(modeDef, columns, textareas) {
+      const mpnIndex = modeDef?.fields?.findIndex(field => field.key === 'mpn') ?? -1;
+      if (mpnIndex < 0) return true;
+
+      const mpnValues = Array.isArray(columns?.[mpnIndex]) ? columns[mpnIndex] : [];
+      const invalidRows = [];
+      mpnValues.forEach((value, idx) => {
+        const normalized = normalizeBarcodeText(value);
+        if (!normalized) return;
+        if (!isCode128AsciiText(normalized)) {
+          invalidRows.push({ row: idx + 1, value: String(value ?? '') });
+        }
+      });
+
+      if (!invalidRows.length) {
+        return true;
+      }
+
+      const mpnArea = textareas?.[mpnIndex];
+      mpnArea?.classList.add('input-invalid');
+      mpnArea?.parentElement?.classList.add('input-invalid');
+
+      const previewRows = invalidRows
+        .slice(0, 3)
+        .map(item => `第 ${item.row} 行（${item.value}）`)
+        .join('、');
+      const suffix = invalidRows.length > 3 ? ` 等 ${invalidRows.length} 行` : '';
+      showError(`MPN (QVL) 是编码字段，不支持中文。请仅使用英文、数字和常见符号（-_.\\/）。错误位置：${previewRows}${suffix}。`);
+      return false;
+    }
+
     function shouldNormalizeBarcodeField(fieldKey) {
       return ['box', 'pn', 'qty', 'mpn', 's', 'p', 'date', 'lot'].includes(String(fieldKey || '').toLowerCase());
     }
@@ -2964,12 +3003,32 @@
       return source;
     }
 
-    function makeBarcode(text, options = {}) {
+    async function makeBarcode(text, options = {}) {
       const scale = Number.isFinite(options.scale) ? options.scale : 8;
       const height = Number.isFinite(options.height) ? options.height : 28;
       const source = normalizeBarcodeText(text);
+      if (!source) {
+        throw new Error('条码内容为空，无法生成。');
+      }
       const src = `/api/barcode?text=${encodeURIComponent(source)}&scale=${scale}&height=${height}`;
-      return loadImage(src);
+      const response = await fetch(src);
+      if (!response.ok) {
+        let detail = '';
+        try {
+          const payload = await response.json();
+          detail = String(payload?.error || '').trim();
+        } catch (_) {
+          // fallback to generic message
+        }
+        throw new Error(detail || '条码生成失败，请检查输入内容。');
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        return await loadImage(objectUrl);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
     }
 
     function drawBarcodeNoStretch(ctx, img, x, y, maxWidth, targetHeight) {

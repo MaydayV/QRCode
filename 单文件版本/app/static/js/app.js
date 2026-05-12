@@ -14,6 +14,7 @@
     const resetSequenceBtn = document.getElementById('resetSequenceBtn');
     const viewHistoryBtn = document.getElementById('viewHistoryBtn');
     const clearChainBtn = document.getElementById('clearChainBtn');
+    const dupCheckToggle = document.getElementById('dupCheckToggle');
     const sequenceConflictPanel = document.getElementById('sequenceConflictPanel');
     const sequenceHistoryPanel = document.getElementById('sequenceHistoryPanel');
     const form = document.getElementById('codeForm');
@@ -106,13 +107,13 @@
           { key: 'coo', label: '4L', placeholder: '4L（输入主体，不含 4L 前缀）', required: true, upperCase: true },
           { key: 'ref', label: 'REF', placeholder: 'REF（输入主体，不含 R 前缀）', required: true, upperCase: true }
         ],
-        compliance: 'rohs-only'
+        compliance: 'msd-rohs'
       }
     };
 
     const modeState = {
       [MODE_BOX]: { fields: [], compliance: { msd: '', rohs: '' } },
-      [MODE_P2]: { fields: [], compliance: { rohs: '' } }
+      [MODE_P2]: { fields: [], compliance: { msd: '', rohs: '' } }
     };
 
     const sequenceState = {
@@ -407,16 +408,20 @@
       modeState[activeMode].compliance = compliance;
 
       try {
-        const conflictResult = await checkSequenceConflicts({
-          mode: activeMode,
-          columns: dataColumns,
-          rowCount,
-          modeDef
-        });
-        if (!conflictResult.ok) {
-          showError('检测到重复编码，请根据下方冲突明细修改后再生成。');
-          renderSequenceConflicts(conflictResult.conflicts || []);
-          return;
+        const skipDupCheck = dupCheckToggle ? !dupCheckToggle.checked : false;
+
+        if (!skipDupCheck) {
+          const conflictResult = await checkSequenceConflicts({
+            mode: activeMode,
+            columns: dataColumns,
+            rowCount,
+            modeDef
+          });
+          if (!conflictResult.ok) {
+            showError('检测到重复编码，请根据下方冲突明细修改后再生成。');
+            renderSequenceConflicts(conflictResult.conflicts || []);
+            return;
+          }
         }
 
         if (getSequenceMode() === SEQUENCE_MODE_RULE) {
@@ -424,7 +429,8 @@
             mode: activeMode,
             columns: dataColumns,
             rowCount,
-            modeDef
+            modeDef,
+            skipConflicts: skipDupCheck
           });
           if (!commitResult.ok) {
             if (Array.isArray(commitResult.conflicts) && commitResult.conflicts.length) {
@@ -438,7 +444,8 @@
           const manualCommitResult = await commitManualBatch({
             mode: activeMode,
             columns: dataColumns,
-            rowCount
+            rowCount,
+            skipConflicts: skipDupCheck
           });
           if (!manualCommitResult.ok) {
             if (Array.isArray(manualCommitResult.conflicts) && manualCommitResult.conflicts.length) {
@@ -867,7 +874,7 @@
       return checkSequenceConflictsLocally(mode, columns, rowCount, modeDef);
     }
 
-    async function commitSequenceBatch({ mode, columns, rowCount, modeDef }) {
+    async function commitSequenceBatch({ mode, columns, rowCount, modeDef, skipConflicts = false }) {
       const codes = Array.isArray(columns?.[0]) ? columns[0] : [];
       const payload = {
         labelType: mode,
@@ -880,7 +887,8 @@
         rows: columns,
         serialMeta: buildSerialMeta(rowsToSerialParts(columns[0] || [])),
         modeDef: modeDef?.name || '',
-        resetToNewChain: sequenceState.forceNewChain[mode]
+        resetToNewChain: sequenceState.forceNewChain[mode],
+        skipConflicts
       };
 
       try {
@@ -904,7 +912,7 @@
       return commitSequenceBatchLocally(mode, columns, rowCount);
     }
 
-    async function commitManualBatch({ mode, columns, rowCount }) {
+    async function commitManualBatch({ mode, columns, rowCount, skipConflicts = false }) {
       const codes = Array.isArray(columns?.[0]) ? columns[0] : [];
       const payload = {
         labelType: mode,
@@ -915,7 +923,8 @@
         rowCount,
         codes,
         rows: columns,
-        serialMeta: buildSerialMeta(rowsToSerialParts(codes))
+        serialMeta: buildSerialMeta(rowsToSerialParts(codes)),
+        skipConflicts
       };
 
       try {
@@ -2501,9 +2510,10 @@
       }
     }
 
-    async function renderP2LabelImage(columns, compliance = { rohs: '' }) {
+    async function renderP2LabelImage(columns, compliance = { msd: '', rohs: '' }) {
       const [sCol = [], pCol = [], qtyCol = [], mpnCol = [], dateCol = [], lotCol = [], makerCol = [], cooCol = [], refCol = []] = columns;
       const rowCount = sCol.length;
+      const msdValue = (compliance?.msd || '').trim();
       const rohsDisplay = mapRohsLabel(compliance?.rohs || '');
 
       results.innerHTML = '';
@@ -2527,12 +2537,14 @@
       const fontSizes = {
         normal: 8.5 * SCALE_Y,
         small: 7.8 * SCALE_Y,
+        msd: 9.0 * SCALE_Y,
         rohs: 12.8 * SCALE_Y
       };
 
       const fonts = {
         normal: `${fontSizes.normal}px Arial, sans-serif`,
         small: `${fontSizes.small}px Arial, sans-serif`,
+        msd: `${fontSizes.msd}px Arial, sans-serif`,
         rohs: `700 ${fontSizes.rohs}px "Arial Black", Arial, sans-serif`
       };
 
@@ -2560,7 +2572,8 @@
         barcodeLot: { x: 106.4, y: 125.2, w: 92.0, h: 20.6 },
         barcodeQty: { x: 4.2, y: 160.5, w: 70.0, h: 20.6 },
         qr: { x: 201.5, y: 8.5, size: 72.5 },
-        rohs: { rightX: 275.4, y: 167.2 }
+        rohs: { rightX: 275.4, y: 167.2 },
+        msd: { rightX: 275.4, y: 154.0 }
       };
 
       for (let i = 0; i < rowCount; i += 1) {
@@ -2708,6 +2721,14 @@
         ictx.fillText(makerLine, pxX(layout.makerText.x), pxY(layout.makerText.y));
         ictx.fillText(cooLine, pxX(layout.cooText.x), pxY(layout.cooText.y));
         ictx.fillText(refLine, pxX(layout.refText.x), pxY(layout.refText.y));
+
+        if (msdValue) {
+          ictx.font = fonts.msd;
+          ictx.textAlign = 'right';
+          ictx.textBaseline = 'alphabetic';
+          ictx.fillText(`MSD: ${msdValue}`, pxX(layout.msd.rightX), pxY(layout.msd.y));
+          ictx.textAlign = 'left';
+        }
 
         if (rohsDisplay) {
           ictx.fillStyle = '#231815';
@@ -2863,30 +2884,12 @@
       const card = document.createElement('div');
       card.className = 'compliance-card';
       const defaultRohs = complianceState.rohs || '';
-      if (mode === MODE_P2) {
-        card.innerHTML = `
-          <div class="compliance-title">RoHS 等级（批次统一）</div>
-          <div class="compliance-row">
-            <span class="compliance-caption">RoHS</span>
-            <select id="rohsLevelSelectP2" class="compliance-select" name="rohsLevel" data-role="rohs">
-              <option value="">不显示</option>
-              <option value="rohs">RoHS</option>
-              <option value="non-rohs">Non-RoHS</option>
-              <option value="rohs-exempt">RoHS Exempt</option>
-            </select>
-          </div>
-        `;
-        inputsWrapper.appendChild(card);
-        card.querySelector('[data-role="rohs"]').value = defaultRohs;
-        return;
-      }
-
       const defaultMsd = complianceState.msd || '';
       card.innerHTML = `
         <div class="compliance-title">MSD / RoHS 等级（批次统一）</div>
         <div class="compliance-row">
           <span class="compliance-caption">MSD</span>
-          <select id="msdLevelSelectBox" class="compliance-select" name="msdLevel" data-role="msd">
+          <select class="compliance-select" name="msdLevel" data-role="msd">
             <option value="">不显示</option>
             <option value="0">MSD:0</option>
             <option value="2">MSD:2</option>
@@ -2896,7 +2899,7 @@
         </div>
         <div class="compliance-row">
           <span class="compliance-caption">RoHS</span>
-          <select id="rohsLevelSelectBox" class="compliance-select" name="rohsLevel" data-role="rohs">
+          <select class="compliance-select" name="rohsLevel" data-role="rohs">
             <option value="">不显示</option>
             <option value="rohs">RoHS</option>
             <option value="non-rohs">Non-RoHS</option>
@@ -2910,14 +2913,9 @@
     }
 
     function getComplianceSelection(mode) {
+      const msd = form.querySelector('.compliance-card [data-role="msd"]')?.value || '';
       const rohs = form.querySelector('.compliance-card [data-role="rohs"]')?.value || '';
-      if (mode === MODE_P2) {
-        return { rohs };
-      }
-      return {
-        msd: form.querySelector('.compliance-card [data-role="msd"]')?.value || '',
-        rohs
-      };
+      return { msd, rohs };
     }
 
     function mapRohsLabel(level) {

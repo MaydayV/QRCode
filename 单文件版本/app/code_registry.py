@@ -462,17 +462,19 @@ class CodeRegistry:
         date_code: Any = "",
         source_mode: str = "manual",
         serial_meta: Iterable[dict[str, Any]] | None = None,
+        skip_conflicts: bool = False,
     ) -> dict[str, Any]:
         label = normalize_label_type(label_type)
         code_list = [_normalize_text(code) for code in codes]
-        conflicts = self.check_conflicts(label, code_list)
-        if conflicts["batchConflicts"] or conflicts["historyConflicts"]:
-            return {
-                "ok": False,
-                "inserted": 0,
-                "batchId": "",
-                **conflicts,
-            }
+        if not skip_conflicts:
+            conflicts = self.check_conflicts(label, code_list)
+            if conflicts["batchConflicts"] or conflicts["historyConflicts"]:
+                return {
+                    "ok": False,
+                    "inserted": 0,
+                    "batchId": "",
+                    **conflicts,
+                }
 
         vendor = _normalize_text(vendor_code)
         date = _normalize_text(date_code)

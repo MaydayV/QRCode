@@ -653,6 +653,7 @@ def create_app(server_controller: ServerController | None = None) -> Flask:
                 date_code=payload.get("dateCode", ""),
                 source_mode=payload.get("sourceMode", "manual"),
                 serial_meta=serial_meta,
+                skip_conflicts=_to_bool(payload.get("skipConflicts", False)),
             )
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400

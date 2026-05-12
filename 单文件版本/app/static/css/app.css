@@ -579,6 +579,59 @@
       font-size: 0.78rem;
     }
 
+    #dupCheckToggleWrapper {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      height: 34px;
+      padding: 0 14px;
+      font-size: 0.8rem;
+      border-radius: 8px;
+      align-self: center;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    #dupCheckToggleWrapper strong {
+      font-size: 0.8rem;
+      margin-bottom: 0;
+    }
+
+    #dupCheckToggle {
+      width: 36px;
+      height: 20px;
+      appearance: none;
+      -webkit-appearance: none;
+      background: #ccc;
+      border-radius: 10px;
+      position: relative;
+      cursor: pointer;
+      transition: background 0.2s;
+      margin: 0;
+      flex-shrink: 0;
+    }
+
+    #dupCheckToggle::after {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      background: #fff;
+      border-radius: 50%;
+      transition: transform 0.2s;
+    }
+
+    #dupCheckToggle:checked {
+      background: #4caf50;
+    }
+
+    #dupCheckToggle:checked::after {
+      transform: translateX(16px);
+    }
+
     .sequence-conflict-panel {
       padding: 10px 12px;
       border-radius: 12px;

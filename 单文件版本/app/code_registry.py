@@ -522,10 +522,10 @@ class CodeRegistry:
                 )
             )
 
+        insert_action = "INSERT OR IGNORE" if skip_conflicts else "INSERT"
         with self._connect() as conn:
             conn.executemany(
-                """
-                INSERT INTO code_registry (
+                f"""{insert_action} INTO code_registry (
                     label_type,
                     full_code,
                     vendor_code,
@@ -536,8 +536,7 @@ class CodeRegistry:
                     source_mode,
                     batch_id,
                     created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 rows,
             )
 

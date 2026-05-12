@@ -42,7 +42,7 @@ jobs:
         with:
           name: Box-Label-Generator-windows-exe
           path: |
-            单文件版本/dist/Box Label Generator.exe
+            单文件版本/dist/物料箱标生成器.exe
           if-no-files-found: error
 
   build-macos:
@@ -70,13 +70,13 @@ jobs:
 
       - name: Package APP bundle
         run: |
-          ditto -c -k --sequesterRsrc --keepParent "dist/Box Label Generator.app" "dist/Box Label Generator.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent "dist/物料箱标生成器.app" "dist/物料箱标生成器.app.zip"
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Box-Label-Generator-macos
           path: |
-            单文件版本/dist/Box Label Generator.dmg
-            单文件版本/dist/Box Label Generator.app.zip
+            单文件版本/dist/物料箱标生成器.dmg
+            单文件版本/dist/物料箱标生成器.app.zip
           if-no-files-found: error

@@ -3,10 +3,10 @@ setlocal enabledelayedexpansion
 chcp 65001 >nul
 
 rem Build a Windows one-file executable with the bundled HTML frontends.
-rem The output EXE lands in dist\Box Label Generator.exe.
+rem The output EXE lands in dist\物料箱标生成器.exe.
 set "ROOT=%~dp0.."
 cd /d "%ROOT%"
-set "APP_NAME=Box Label Generator"
+set "APP_NAME=物料箱标生成器"
 set "ICON=%ROOT%\\build\\icons\\tag-label.ico"
 set "HTML1=%ROOT%\\index_v1.0.html"
 set "HTML2=%ROOT%\\index_v2.0.html"

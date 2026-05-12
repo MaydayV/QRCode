@@ -237,7 +237,7 @@ class PdfExportJob:
                     image_paths,
                     options={
                         "title": f"{self.mode.upper()} labels A4",
-                        "author": "Box Label Generator",
+                        "author": "物料箱标生成器",
                         "subject": "A4 labels export",
                     },
                 )
@@ -264,7 +264,7 @@ class PdfExportJob:
                         chunk_paths,
                         options={
                             "title": f"{self.mode.upper()} labels A4 #{chunk_index}",
-                            "author": "Box Label Generator",
+                            "author": "物料箱标生成器",
                             "subject": "A4 labels export",
                         },
                     )

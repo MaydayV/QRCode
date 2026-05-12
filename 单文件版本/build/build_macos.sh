@@ -2,12 +2,12 @@
 set -euo pipefail
 
 # Build a macOS .app bundle first, then package a .dmg from that app.
-# The output app lands in dist/Box Label Generator.app and the dmg in dist/Box Label Generator.dmg.
+# The output app lands in dist/物料箱标生成器.app and the dmg in dist/物料箱标生成器.dmg.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 ICON_PATH="$ROOT/build/icons/tag-label.icns"
-APP_NAME="Box Label Generator"
+APP_NAME="物料箱标生成器"
 
 HTML_ARGS=()
 for file in "$ROOT"/*.html; do

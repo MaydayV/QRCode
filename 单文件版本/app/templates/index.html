@@ -73,6 +73,10 @@
         <button type="button" class="mode-tab" data-mode="p2">P2 label</button>
       </div>
       <a id="openMiniLabelPageBtn" class="btn-soft mini-nav-btn" href="/mini-label">普通物料小标签</a>
+      <label id="dupCheckToggleWrapper" class="shared-sequence-field shared-sequence-dupcheck" for="dupCheckToggle">
+        <strong>查重</strong>
+        <input id="dupCheckToggle" type="checkbox" checked>
+      </label>
       <div id="sharedSequencePanel" class="shared-sequence-panel">
         <div class="shared-sequence-row shared-sequence-row-top">
           <label class="shared-sequence-field" for="vendorCodeInput">
@@ -99,10 +103,6 @@
           <button type="button" id="resetSequenceBtn" class="btn-soft shared-sequence-reset">重置为新流水</button>
           <button type="button" id="viewHistoryBtn" class="btn-soft shared-sequence-reset">历史记录</button>
           <button type="button" id="clearChainBtn" class="btn-soft shared-sequence-reset">清除当前链</button>
-          <label id="dupCheckToggleWrapper" class="shared-sequence-field shared-sequence-dupcheck" for="dupCheckToggle">
-            <strong>查重</strong>
-            <input id="dupCheckToggle" type="checkbox" checked>
-          </label>
           <div class="import-tools import-tools-inline">
             <button type="button" id="importDataBtn" class="btn-soft import-btn">
               <span class="icon">📥</span>

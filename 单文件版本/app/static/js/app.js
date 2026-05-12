@@ -2544,7 +2544,7 @@
       const fonts = {
         normal: `${fontSizes.normal}px Arial, sans-serif`,
         small: `${fontSizes.small}px Arial, sans-serif`,
-        msd: `${fontSizes.msd}px Arial, sans-serif`,
+        msd: `700 ${fontSizes.msd}px "Arial Black", Arial, sans-serif`,
         rohs: `700 ${fontSizes.rohs}px "Arial Black", Arial, sans-serif`
       };
 
@@ -2573,7 +2573,7 @@
         barcodeQty: { x: 4.2, y: 160.5, w: 70.0, h: 20.6 },
         qr: { x: 201.5, y: 8.5, size: 72.5 },
         rohs: { rightX: 275.4, y: 167.2 },
-        msd: { rightX: 275.4, y: 154.0 }
+        msd: { rightX: 275.4, y: 182.0 }
       };
 
       for (let i = 0; i < rowCount; i += 1) {
@@ -2722,14 +2722,6 @@
         ictx.fillText(cooLine, pxX(layout.cooText.x), pxY(layout.cooText.y));
         ictx.fillText(refLine, pxX(layout.refText.x), pxY(layout.refText.y));
 
-        if (msdValue) {
-          ictx.font = fonts.msd;
-          ictx.textAlign = 'right';
-          ictx.textBaseline = 'alphabetic';
-          ictx.fillText(`MSD: ${msdValue}`, pxX(layout.msd.rightX), pxY(layout.msd.y));
-          ictx.textAlign = 'left';
-        }
-
         if (rohsDisplay) {
           ictx.fillStyle = '#231815';
           ictx.font = fonts.rohs;
@@ -2738,6 +2730,14 @@
           ictx.fillText(rohsDisplay, pxX(layout.rohs.rightX), pxY(layout.rohs.y));
           ictx.textAlign = 'left';
           ictx.textBaseline = 'alphabetic';
+        }
+
+        if (msdValue) {
+          ictx.font = fonts.msd;
+          ictx.textAlign = 'right';
+          ictx.textBaseline = 'alphabetic';
+          ictx.fillText(`MSD: ${msdValue}`, pxX(layout.msd.rightX), pxY(layout.msd.y));
+          ictx.textAlign = 'left';
         }
 
         const qrSizePx = Math.round(Math.min(pxW(layout.qr.size), pxH(layout.qr.size)));

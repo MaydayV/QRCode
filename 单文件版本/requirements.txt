@@ -1,5 +1,5 @@
 Flask>=3.0,<4
-Pillow>=10.0,<11
+Pillow>=13.0.0,<14
 python-barcode[images]>=0.15,<0.16
 qrcode[pil]>=7.4,<8
 reportlab>=4,<5

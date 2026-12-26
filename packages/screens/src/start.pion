@@ -1,0 +1,138 @@
+// Top-level native window, TopBar, Tabs, and `start` entrypoint.
+
+import "desktop_tokens"
+import "desktop_ui"
+import "hostapi"
+import "model"
+import "ui"
+import "view"
+
+fn panel(v : view::View) -> view::View {
+  desktop_ui::surface(
+    v,
+    desktop_ui::SurfaceKind::Floating,
+    radius=desktop_ui::SurfaceRadius::R(0.0),
+    lift=desktop_ui::SurfaceLift::Flat,
+    edge=desktop_tokens::EdgeStyle::None,
+  )
+}
+
+fn tab_index(t : Tab) -> Int {
+  match t {
+    Workbench => 0
+    History => 1
+    Settings => 2
+  }
+}
+
+fn tab_from_index(i : Int) -> Tab {
+  match i {
+    1 => Tab::History
+    2 => Tab::Settings
+    _ => Tab::Workbench
+  }
+}
+
+#render_thread
+fn TopBar(parent : view::View, app : App) -> view::View {
+  parent.box(fn(bar : view::View) -> Unit {
+    panel(bar)
+    .row(view::Live::Is(true))
+    .lines_up(view::Live::Is(Some(view::Along::Middle)))
+    .lies_along(view::Live::Is(view::Lies::Between))
+    .gap(gap_of(bar, desktop_tokens::sp_16))
+    .shrink(view::Live::Is(0.0))
+    .padding(view::Live::Is((20.0, 10.0, 20.0, 10.0)))
+
+    bar.box(fn(brand : view::View) -> Unit {
+      brand.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(brand, desktop_tokens::sp_10))
+      desktop_ui::Title(brand, text=fn() { "物料箱标生成器" }, level=4)
+      let _ = desktop_ui::Footnote(brand, text=fn() { "v2.0 · Pion Native" })
+    })
+
+    let _ = bar.box(fn(right : view::View) -> Unit {
+      right.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(right, desktop_tokens::sp_12))
+      right.box(fn(st : view::View) -> Unit {
+        st.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(st, desktop_tokens::sp_6))
+        desktop_ui::ToneDot(st, tone=fn() {
+          if app.sync_online.get() { desktop_tokens::Tone::Positive } else { desktop_tokens::Tone::Neutral }
+        })
+        let _ = desktop_ui::Footnote(st, text=fn() { app.sync_status_text.get() })
+      })
+      let _ = desktop_ui::Button(
+        right,
+        label=fn() { if app.dark.get() { "浅色模式" } else { "深色模式" } },
+        size=desktop_ui::ButtonSize::S,
+        kind=desktop_ui::ButtonKind::Outline,
+        on_press=fn() {
+          let next = !app.dark.untracked()
+          app.dark.set(next)
+          app.preset.set(app_look(next))
+        },
+      )
+    })
+  })
+}
+
+#render_thread
+pub fn Window(root : view::View, app : App) -> view::View {
+  root.box(fn(win : view::View) -> Unit {
+    desktop_tokens::provide_suite(win, fn() { app.preset.get() })
+    desktop_ui::provide_words(win, fn() { desktop_ui::Words::zh() })
+    win.fill().ground(view::Live::By(fn() { desktop_tokens::theme(win).canvas }))
+
+    TopBar(win, app)
+    desktop_ui::Separator(win)
+
+    // Primary Tab Bar
+    win.box(fn(tbar : view::View) -> Unit {
+      panel(tbar)
+      .row(view::Live::Is(true))
+      .lines_up(view::Live::Is(Some(view::Along::Middle)))
+      .lies_along(view::Live::Is(view::Lies::Between))
+      .shrink(view::Live::Is(0.0))
+      .padding(view::Live::Is((16.0, 6.0, 20.0, 0.0)))
+      desktop_ui::Tabs(
+        tbar,
+        labels=fn() { ["标签工作台", "历史批次与补打", "打印与同步设置"] },
+        selected=fn() { tab_index(app.tab.get()) },
+        on_select=fn(i) {
+          let next = tab_from_index(i)
+          app.tab.set(next)
+          if next == Tab::History {
+            (app.send)(model::AppCmd::LoadHistory(filter_kind_from_idx(app.history_filter_idx.untracked()), app.history_search.text().trim()))
+          }
+        },
+        label=fn() { "主导航" },
+      )
+      let _ = desktop_ui::Footnote(tbar, text=fn() { "© Colin · BOX / P2 / 普通小标签" })
+    })
+    desktop_ui::Separator(win)
+
+    // Page Content Area
+    win.box(fn(area : view::View) -> Unit {
+      area.fill().min_height(view::Live::Is(Some(0.0)))
+      area.pick_kept(fn() { app.tab.get() }, fn(page : view::View, which : Tab) -> Unit {
+        page.fill()
+        let _ = match which {
+          Tab::Workbench => WorkbenchPage(page, app)
+          Tab::History => HistoryPage(page, app)
+          Tab::Settings => SettingsPage(page, app)
+        }
+      }, at_once=true, keeps=true)
+    })
+
+    desktop_ui::AlertDialog(win, host=app.alerts)
+    let _ = desktop_ui::Sonner(win, host=app.toasts)
+  })
+}
+
+pub fn start(worker : ui::Worker[model::AppCmd, model::AppEv]) -> Unit {
+  hostapi::window_setup(1024.0, 680.0, 1340.0, 860.0)
+  ui::run("物料箱标生成器", fn(root : view::View) {
+    let app = App::new(fn(cmd) { let _ = worker.send(cmd) }, ui::system_dark())
+    worker.bind(fn(ev : model::AppEv) { app.apply(ev) })
+    Window(root, app)
+    let _ = worker.send(model::AppCmd::Start)
+  })
+}

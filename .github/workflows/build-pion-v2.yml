@@ -1,0 +1,81 @@
+name: Build Pion Desktop v2 & Verify Sync Worker
+
+on:
+  push:
+    branches:
+      - main
+      - pion/v2
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync-worker-test:
+    name: Test Cloudflare Sync Worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: sync-worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test test/worker.test.mjs
+
+  build-macos:
+    name: Build macOS ARM64 DMG
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pion toolchain
+        run: |
+          PION_REV="b50e85852ecb57100de0e6ab2409bd8c8ebbb797"
+          curl -fsSL "https://github.com/AFK-surf/pion/releases/download/ci-toolchains-${PION_REV:0:1}/pion-${PION_REV}-darwin-arm64.tar.gz" -o /tmp/pion.tar.gz
+          mkdir -p "$HOME/.pion"
+          tar -xzf /tmp/pion.tar.gz --strip-components=1 -C "$HOME/.pion"
+          echo "$HOME/.pion/bin" >> "$GITHUB_PATH"
+      - name: Check, lint, test, and package macOS DMG
+        run: |
+          pionc check --workspace --include-tests --json .
+          pionc lint --workspace --json .
+          pionc test --workspace --json .
+          bash scripts/package_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BoxLabelGenerator-macos-arm64
+          path: dist.noindex/*.dmg
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64 Package
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Pion toolchain
+        shell: pwsh
+        run: |
+          $rev = "b50e85852ecb57100de0e6ab2409bd8c8ebbb797"
+          Invoke-WebRequest -Uri "https://github.com/AFK-surf/pion/releases/download/ci-toolchains-$($rev.Substring(0,1))/pion-$rev-windows-x86_64.zip" -OutFile "$env:TEMP\pion.zip"
+          Expand-Archive -Path "$env:TEMP\pion.zip" -DestinationPath "$env:TEMP\pion-unpacked" -Force
+          $inner = Get-ChildItem "$env:TEMP\pion-unpacked" | Select-Object -First 1
+          Move-Item $inner.FullName "$env:USERPROFILE\.pion" -Force
+          "$env:USERPROFILE\.pion\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Check, test, and package Windows ZIP
+        shell: pwsh
+        run: |
+          pionc check --workspace --include-tests --json .
+          pionc test --workspace --json .
+          pwsh -File scripts/package_windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BoxLabelGenerator-windows-x64
+          path: dist.noindex/*.zip
+          if-no-files-found: error

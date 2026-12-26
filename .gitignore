@@ -1,7 +1,9 @@
 .DS_Store
 out/
 dist/
+dist.noindex/
 build/
+build.noindex/
 *.db
 *.db-wal
 *.db-shm

@@ -1,0 +1,403 @@
+// Main Workbench tab: spreadsheet table input, Excel paste/import, sequence rule bar,
+// and real-time right-hand label preview + thermal/A4/ZIP export controls.
+
+import "desktop_tokens"
+import "desktop_ui"
+import "hostapi"
+import "model"
+import "ui"
+import "view"
+
+fn gap_of(v : view::View, step : Double) -> view::Live[Double] {
+  view::Live::By(fn() { desktop_tokens::theme(v).gap(step) })
+}
+
+#render_thread
+fn msd_options() -> Array[desktop_ui::SelectOption] {
+  [
+    desktop_ui::SelectOption::new("", "MSD: 不显示"),
+    desktop_ui::SelectOption::new("0", "MSD: 0"),
+    desktop_ui::SelectOption::new("2", "MSD: 2"),
+    desktop_ui::SelectOption::new("3", "MSD: 3"),
+    desktop_ui::SelectOption::new("5", "MSD: 5"),
+  ]
+}
+
+#render_thread
+fn rohs_options() -> Array[desktop_ui::SelectOption] {
+  [
+    desktop_ui::SelectOption::new("", "RoHS: 不显示"),
+    desktop_ui::SelectOption::new("rohs", "ROHS"),
+    desktop_ui::SelectOption::new("non-rohs", "NON-ROHS"),
+    desktop_ui::SelectOption::new("rohs-exempt", "EXEMPT"),
+  ]
+}
+
+#render_thread
+pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
+  parent.box(fn(root : view::View) -> Unit {
+    root.fill()
+    .row(view::Live::Is(true))
+    .gap(gap_of(root, desktop_tokens::sp_16))
+    .padding(view::Live::Is((16.0, 16.0, 16.0, 16.0)))
+    .min_height(view::Live::Is(Some(0.0)))
+
+    // Left/Center Main Workbench Area
+    root.box(fn(left : view::View) -> Unit {
+      left.grow(view::Live::Is(1.0)).basis(view::Live::Is(Some(0.0))).min_width(view::Live::Is(Some(0.0))).gap(gap_of(left, desktop_tokens::sp_12))
+
+      // Top Control Card: template selector, dup check, compliance, rule sequence
+      desktop_ui::Card(left, padded=true, children=fn(card : view::View) -> Unit {
+        card.gap(gap_of(card, desktop_tokens::sp_10))
+
+        // Row 1: Template tabs + Dup Check + Mode + Compliance
+        card.box(fn(r1 : view::View) -> Unit {
+          r1.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(r1, desktop_tokens::sp_12))
+
+          desktop_ui::Segmented(
+            r1,
+            labels=fn() { ["BOX ID label", "P2 label", "普通小标签"] },
+            selected=fn() { app.template_idx.get() },
+            on_select=fn(i) { app.switch_template(i) },
+            label=fn() { "标签模板" },
+          )
+
+          r1.box(fn(dc : view::View) -> Unit {
+            dc.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(dc, desktop_tokens::sp_6))
+            desktop_ui::Switch(dc, label=fn() { "数据查重" }, on=fn() { app.dup_check.get() }, on_change=fn(v) { app.dup_check.set(v) })
+            let _ = desktop_ui::Label(dc, text=fn() { "数据查重" }, style=desktop_tokens::TextStyle::Footnote)
+          })
+
+          r1.show(fn() { app.template_idx.get() != 2 }, fn(comp_row : view::View) -> Unit {
+            comp_row.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(comp_row, desktop_tokens::sp_8))
+            desktop_ui::Segmented(
+              comp_row,
+              labels=fn() { ["手动模式", "规则续号"] },
+              selected=fn() { if app.rule_mode.get() { 1 } else { 0 } },
+              on_select=fn(i) { app.rule_mode.set(i == 1) },
+              label=fn() { "编码模式" },
+            )
+            desktop_ui::NativeSelect(
+              comp_row,
+              label=fn() { "MSD" },
+              options=msd_options,
+              value=fn() { Some(app.msd_code.get()) },
+              on_change=fn(v) {
+                app.msd_code.set(v)
+                app.request_preview()
+              },
+            )
+            let _ = desktop_ui::NativeSelect(
+              comp_row,
+              label=fn() { "RoHS" },
+              options=rohs_options,
+              value=fn() { Some(app.rohs_code.get()) },
+              on_change=fn(v) {
+                app.rohs_code.set(v)
+                app.request_preview()
+              },
+            )
+          }, at_once=true)
+        })
+
+        // Row 2: Rule Sequence Controls (shown for BOX / P2)
+        card.show(fn() { app.template_idx.get() != 2 }, fn(seq_bar : view::View) -> Unit {
+          seq_bar.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(seq_bar, desktop_tokens::sp_8))
+          seq_bar.box(fn(b : view::View) -> Unit {
+            b.width(view::Live::Is(Some(140.0)))
+            let _ = desktop_ui::Input(b, field=app.vendor_field, placeholder=fn() { "Vendor Code" }, label=fn() { "Vendor Code" }, on_change=fn(_) { app.request_preview() })
+          })
+          seq_bar.box(fn(b : view::View) -> Unit {
+            b.width(view::Live::Is(Some(110.0)))
+            let _ = desktop_ui::Input(b, field=app.date_field, placeholder=fn() { "Date(4位)" }, label=fn() { "Date Code" })
+          })
+          seq_bar.show(fn() { app.rule_mode.get() }, fn(rb : view::View) -> Unit {
+            rb.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(rb, desktop_tokens::sp_8))
+            rb.box(fn(b : view::View) -> Unit {
+              b.width(view::Live::Is(Some(140.0)))
+              let _ = desktop_ui::Input(b, field=app.seed_field, placeholder=fn() { "首个流水号" }, label=fn() { "Seed Serial" })
+            })
+            desktop_ui::Checkbox(rb, label=fn() { "重置新链" }, checked=fn() { app.reset_chain.get() }, on_change=fn(v) { app.reset_chain.set(v) })
+            let _ = desktop_ui::Button(
+              rb,
+              label=fn() { "分配预览流水号" },
+              kind=desktop_ui::ButtonKind::Secondary,
+              on_press=fn() {
+                let cnt = app.rows.untracked().length()
+                let safe_cnt = if cnt < 1 { 1 } else { cnt }
+                (app.send)(model::AppCmd::PreviewSequence(
+                  app.active_kind_untracked(),
+                  app.vendor_field.text().trim(),
+                  app.date_field.text().trim(),
+                  app.seed_field.text().trim(),
+                  safe_cnt,
+                  app.reset_chain.untracked(),
+                ))
+              },
+            )
+          }, at_once=true)
+        }, at_once=true)
+
+        // Row 3: Data Table Toolbar (Excel Paste, Import File, Sample CSV, Add/Clear)
+        let _ = card.box(fn(tb : view::View) -> Unit {
+          tb.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(tb, desktop_tokens::sp_8))
+          desktop_ui::Button(
+            tb,
+            label=fn() { "从 Excel 粘贴" },
+            kind=desktop_ui::ButtonKind::Secondary,
+            on_press=fn() { ask_clipboard_paste(tb, app) },
+          )
+          desktop_ui::Button(
+            tb,
+            label=fn() { "导入 Excel / CSV" },
+            kind=desktop_ui::ButtonKind::Outline,
+            on_press=fn() {
+              let kind = app.active_kind_untracked()
+              let _ = ui::pick(hostapi::PickKind::Files, by_path=true, on_got=fn(files : Array[hostapi::Picked]) {
+                if files.length() > 0 && files[0].src.length() > 0 {
+                  (app.send)(model::AppCmd::ImportFile(kind, files[0].src))
+                }
+              })
+            },
+          )
+          desktop_ui::Button(
+            tb,
+            label=fn() { "下载示例模板" },
+            kind=desktop_ui::ButtonKind::Outline,
+            on_press=fn() {
+              let kind = app.active_kind_untracked()
+              ask_save_path(tb, "\{kind.code()}-template.csv", fn(path) {
+                (app.send)(model::AppCmd::ExportSampleCsv(kind, path))
+              })
+            },
+          )
+          desktop_ui::Button(tb, label=fn() { "+ 新增一行" }, kind=desktop_ui::ButtonKind::Outline, on_press=fn() { app.add_empty_row() })
+          desktop_ui::Button(tb, label=fn() { "清空表格" }, kind=desktop_ui::ButtonKind::Outline, on_press=fn() { app.clear_table() })
+          let _ = desktop_ui::Footnote(tb, text=fn() { "当前共 \{app.rows.get().length()} 行（点击行号切换右侧实时预览）" }, tabular=true)
+        })
+      })
+
+      // Conflict / Fail-Closed Retry Alert Panel
+      left.show(fn() { app.conflict_title.get().length() > 0 }, fn(box : view::View) -> Unit {
+        let _ = desktop_ui::Card(box, padded=true, children=fn(cc : view::View) -> Unit {
+          cc.gap(gap_of(cc, desktop_tokens::sp_6))
+          desktop_ui::Label(cc, text=fn() { app.conflict_title.get() }, ink=desktop_ui::Ink::Danger, weight=desktop_tokens::w_semibold)
+          cc.show(fn() { app.retry_batch_id.get().length() > 0 }, fn(rb : view::View) -> Unit {
+            rb.row(view::Live::Is(true)).gap(gap_of(rb, desktop_tokens::sp_8)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+            desktop_ui::Footnote(rb, text=fn() { "批次号 \{app.retry_batch_id.get()} 已保留，点击重试可幂等确认，不会重复占号。" })
+            let _ = desktop_ui::Button(
+              rb,
+              label=fn() { "幂等重试提交" },
+              kind=desktop_ui::ButtonKind::Secondary,
+              on_press=fn() {
+                app.dispatch_export(app.last_export_format.v, app.last_save_path.v, app.retry_batch_id.untracked())
+              },
+            )
+          }, at_once=true)
+          let _ = cc.box(fn(list_box : view::View) -> Unit {
+            list_box.gap(gap_of(list_box, desktop_tokens::sp_4))
+            let items = app.conflicts.get()
+            let max_show = if items.length() > 8 { 8 } else { items.length() }
+            for i in 0..max_show {
+              let c = items[i]
+              desktop_ui::Footnote(list_box, text=fn() { "第 \{c.row} 行 [\{c.code}]：\{c.reason}" }, ink=desktop_ui::Ink::Danger)
+            }
+          })
+        })
+      }, at_once=true)
+
+      // Interactive Spreadsheet Table Card
+      let _ = desktop_ui::Card(left, padded=true, children=fn(tcard : view::View) -> Unit {
+        tcard.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).gap(gap_of(tcard, desktop_tokens::sp_8))
+        let _ = desktop_ui::ScrollArea(tcard, axis=desktop_ui::ScrollAxis::ScrollY, children=fn(sc : view::View) -> Unit {
+          sc.gap(gap_of(sc, desktop_tokens::sp_6))
+
+          // Header row
+          sc.box(fn(hdr : view::View) -> Unit {
+            hdr.row(view::Live::Is(true)).gap(gap_of(hdr, desktop_tokens::sp_6)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+            hdr.box(fn(b : view::View) -> Unit {
+              b.width(view::Live::Is(Some(44.0)))
+              let _ = desktop_ui::Footnote(b, text=fn() { "#" }, weight=desktop_tokens::w_semibold)
+            })
+            let headers = kind_headers(app.active_kind())
+            for h_idx in 0..headers.length() {
+              let label_text = headers[h_idx]
+              hdr.box(fn(col_h : view::View) -> Unit {
+                col_h.width(view::Live::Is(Some(132.0)))
+                let _ = desktop_ui::Footnote(col_h, text=fn() { label_text }, weight=desktop_tokens::w_semibold)
+              })
+            }
+          })
+          desktop_ui::Separator(sc)
+
+          // Dynamic table rows
+          sc.each_of(
+            fn() {
+              let cur = app.rows.get()
+              let keys : Array[Int] = Array::with_capacity(cur.length())
+              for i in 0..cur.length() {
+                keys.push(cur[i].id)
+              }
+              keys
+            },
+            fn(row_v : view::View, row_id : Int) -> Unit {
+              let cur = app.rows.untracked()
+              let mut found_idx = -1
+              for i in 0..cur.length() {
+                if cur[i].id == row_id {
+                  found_idx = i
+                  break
+                }
+              }
+              if found_idx < 0 {
+                return
+              }
+              let r_idx = found_idx
+              let row = cur[r_idx]
+              row_v.row(view::Live::Is(true)).gap(gap_of(row_v, desktop_tokens::sp_6)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+              row_v.box(fn(num_box : view::View) -> Unit {
+                num_box.width(view::Live::Is(Some(44.0)))
+                let _ = desktop_ui::Button(
+                  num_box,
+                  label=fn() { "\{r_idx + 1}" },
+                  size=desktop_ui::ButtonSize::S,
+                  kind=desktop_ui::ButtonKind::Outline,
+                  on_press=fn() {
+                    app.selected_row_idx.set(r_idx)
+                    app.request_preview()
+                  },
+                )
+              })
+              for c_idx in 0..row.cells.length() {
+                let field = row.cells[c_idx]
+                row_v.box(fn(cell_box : view::View) -> Unit {
+                  cell_box.width(view::Live::Is(Some(132.0)))
+                  let _ = desktop_ui::Input(
+                    cell_box,
+                    field=field,
+                    mono=true,
+                    on_change=fn(_) {
+                      if app.retry_batch_id.untracked().length() > 0 {
+                        app.retry_batch_id.set("")
+                      }
+                      if app.selected_row_idx.untracked() == r_idx {
+                        app.request_preview()
+                      }
+                    },
+                  )
+                })
+              }
+              let _ = desktop_ui::Button(
+                row_v,
+                label=fn() { "删" },
+                size=desktop_ui::ButtonSize::S,
+                kind=desktop_ui::ButtonKind::Outline,
+                on_press=fn() { app.delete_row(r_idx) },
+              )
+            },
+          )
+        })
+      })
+    })
+
+    // Right Real-Time Preview & Print/Export Sidebar
+    let _ = root.box(fn(right : view::View) -> Unit {
+      right.width(view::Live::Is(Some(348.0))).shrink(view::Live::Is(0.0)).gap(gap_of(right, desktop_tokens::sp_12))
+
+      desktop_ui::Card(right, padded=true, children=fn(pcard : view::View) -> Unit {
+        pcard.gap(gap_of(pcard, desktop_tokens::sp_10))
+        desktop_ui::CardHeader(
+          pcard,
+          title=fn() { "实时标签预览（第 \{app.selected_row_idx.get() + 1} 行）" },
+          description=fn() { "与矢量 PDF / 热敏打印 1:1 同源渲染" },
+          action=fn(act : view::View) -> Unit {
+            let _ = desktop_ui::Button(act, label=fn() { "刷新" }, size=desktop_ui::ButtonSize::S, kind=desktop_ui::ButtonKind::Outline, on_press=fn() { app.request_preview() })
+          },
+        )
+
+        // Preview image canvas
+        pcard.box(fn(img_wrap : view::View) -> Unit {
+          let _ = img_wrap.width(view::Live::Is(Some(312.0))).height(view::Live::Is(Some(320.0))).ground(view::Live::Is(0xFFFFFFFFL))
+          .image(view::Live::By(fn() {
+            let p = app.preview_path.get()
+            if p.length() > 0 { Some((p, "", 0)) } else { None }
+          }))
+          .image_contains(view::Live::Is(true))
+        })
+
+        pcard.show(fn() { app.preview_err.get().length() > 0 }, fn(err_v : view::View) -> Unit {
+          let _ = desktop_ui::Footnote(err_v, text=fn() { app.preview_err.get() }, ink=desktop_ui::Ink::Danger)
+        }, at_once=true)
+
+        pcard.show(fn() { app.preview_pill.get().length() > 0 }, fn(pill_v : view::View) -> Unit {
+          let _ = desktop_ui::Button(
+            pill_v,
+            label=fn() { "复制组合码：\{app.preview_pill.get()}" },
+            size=desktop_ui::ButtonSize::S,
+            kind=desktop_ui::ButtonKind::Outline,
+            fill=true,
+            on_press=fn() {
+              hostapi::clip_set_text(app.preview_pill.untracked(), "label-code")
+              let _ = app.toasts.show(fn() { "组合编码已复制到剪贴板" }, kind=desktop_ui::ToastKind::Success)
+            },
+          )
+        }, at_once=true)
+      })
+
+      // Print & Export Actions Card
+      let _ = desktop_ui::Card(right, padded=true, children=fn(ecard : view::View) -> Unit {
+        ecard.gap(gap_of(ecard, desktop_tokens::sp_8))
+        desktop_ui::CardHeader(ecard, title=fn() { "打印与导出" }, description=fn() { "先校验并生成文件，再原子入库防重" })
+
+        desktop_ui::Button(
+          ecard,
+          label=fn() { "热敏标签直打" },
+          kind=desktop_ui::ButtonKind::Accent,
+          size=desktop_ui::ButtonSize::L,
+          fill=true,
+          loading=fn() { app.busy.get() },
+          on_press=fn() { app.dispatch_export(model::ExportFormat::ThermalPrint, "", "") },
+        )
+        desktop_ui::Button(
+          ecard,
+          label=fn() { "导出热敏连续页 PDF" },
+          kind=desktop_ui::ButtonKind::Secondary,
+          fill=true,
+          disabled=fn() { app.busy.get() },
+          on_press=fn() {
+            let fname = model::ExportFormat::ThermalPdf.default_filename(app.active_kind_untracked())
+            ask_save_path(ecard, fname, fn(path) {
+              app.dispatch_export(model::ExportFormat::ThermalPdf, path, "")
+            })
+          },
+        )
+        desktop_ui::Button(
+          ecard,
+          label=fn() { "导出 A4 拼版 PDF（单文件多页）" },
+          kind=desktop_ui::ButtonKind::Outline,
+          fill=true,
+          disabled=fn() { app.busy.get() },
+          on_press=fn() {
+            let fname = model::ExportFormat::A4Pdf.default_filename(app.active_kind_untracked())
+            ask_save_path(ecard, fname, fn(path) {
+              app.dispatch_export(model::ExportFormat::A4Pdf, path, "")
+            })
+          },
+        )
+        let _ = desktop_ui::Button(
+          ecard,
+          label=fn() { "导出高清 PNG (ZIP)" },
+          kind=desktop_ui::ButtonKind::Outline,
+          fill=true,
+          disabled=fn() { app.busy.get() },
+          on_press=fn() {
+            let fname = model::ExportFormat::PngZip.default_filename(app.active_kind_untracked())
+            ask_save_path(ecard, fname, fn(path) {
+              app.dispatch_export(model::ExportFormat::PngZip, path, "")
+            })
+          },
+        )
+      })
+    })
+  })
+}

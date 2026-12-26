@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+  <key>CFBundleLocalizations</key><array><string>zh_CN</string></array>
+  <key>CFBundleExecutable</key><string>BoxLabelGenerator</string>
+  <key>CFBundleName</key><string>物料箱标生成器</string>
+  <key>CFBundleDisplayName</key><string>物料箱标生成器</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Colin</string>
+  <key>CFBundleIdentifier</key><string>colin.boxlabel.generator</string>
+  <key>CFBundleIconFile</key><string>tag-label</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>2.0.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>

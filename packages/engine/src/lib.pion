@@ -1,0 +1,865 @@
+// Background World worker engine: file IO, pure-Pion SQLite ledger, vector PDF/PNG/ZIP rendering,
+// OS thermal print dispatch, and fail-closed Cloudflare Workers/D1 sync.
+
+import "fs"
+import "importer"
+import "json"
+import "model"
+import "os"
+import "proc"
+import "rand"
+import "render"
+import "store"
+
+pub struct Options {
+  pub data_dir : String
+  pub font_path : String
+}
+
+#derive(Json)
+struct StoredRowJson {
+  pub fields : Array[String]
+  pub vd_override : String
+}
+
+fn join_path(a : String, b : String) -> String {
+  if a.ends_with("/") || a.ends_with("\\") {
+    "\{a}\{b}"
+  } else {
+    "\{a}/\{b}"
+  }
+}
+
+fn to_model_print(s : store::PrintSettings) -> model::PrintConfig {
+  model::PrintConfig::{
+    box_thermal_landscape: s.box_thermal_landscape,
+    offset_x_mm: s.offset_x_mm,
+    offset_y_mm: s.offset_y_mm,
+    rotation_deg: s.rotation_deg,
+    a4_draw_grid: s.a4_draw_grid,
+    printer_name: s.printer_name,
+  }
+}
+
+fn to_store_print(c : model::PrintConfig) -> store::PrintSettings {
+  store::PrintSettings::{
+    box_thermal_landscape: c.box_thermal_landscape,
+    offset_x_mm: c.offset_x_mm,
+    offset_y_mm: c.offset_y_mm,
+    rotation_deg: c.rotation_deg,
+    a4_draw_grid: c.a4_draw_grid,
+    printer_name: c.printer_name,
+  }
+}
+
+fn to_model_sync(s : store::SyncSettings) -> model::SyncConfig {
+  model::SyncConfig::{
+    enabled: s.enabled,
+    endpoint: s.endpoint,
+    team_token: s.team_token,
+    operator_name: s.operator_name,
+    last_cursor: s.last_cursor,
+  }
+}
+
+fn to_store_sync(c : model::SyncConfig) -> store::SyncSettings {
+  store::SyncSettings::{
+    enabled: c.enabled,
+    endpoint: c.endpoint,
+    team_token: c.team_token,
+    operator_name: c.operator_name,
+    last_cursor: c.last_cursor,
+  }
+}
+
+fn to_batch_views(list : Array[store::BatchSummary]) -> ImmArray[model::BatchView] {
+  let out : Array[model::BatchView] = Array::with_capacity(list.length())
+  for i in 0..list.length() {
+    let b = list[i]
+    out.push(model::BatchView::{
+      batch_id: b.batch_id,
+      label_type: b.label_type,
+      source_mode: b.source_mode,
+      operator_name: b.operator_name,
+      row_count: b.row_count,
+      status: b.status,
+      sync_state: b.sync_state,
+      created_at: b.created_at,
+      first_code: b.first_code,
+      last_code: b.last_code,
+    })
+  }
+  ImmArray::from_array(out)
+}
+
+fn to_conflict_views(list : Array[store::ConflictInfo]) -> ImmArray[model::ConflictView] {
+  let out : Array[model::ConflictView] = Array::with_capacity(list.length())
+  for i in 0..list.length() {
+    let c = list[i]
+    out.push(model::ConflictView::{
+      row: c.row,
+      code: c.code,
+      reason: c.reason,
+      existing_batch_id: c.existing_batch_id,
+      existing_operator: c.existing_operator,
+    })
+  }
+  ImmArray::from_array(out)
+}
+
+fn msd_to_str(m : model::MsdLevel) -> String {
+  match m {
+    None => ""
+    Level0 => "0"
+    Level2 => "2"
+    Level3 => "3"
+    Level5 => "5"
+  }
+}
+
+fn msd_from_str(s : String) -> model::MsdLevel {
+  match s.trim() {
+    "0" => model::MsdLevel::Level0
+    "2" => model::MsdLevel::Level2
+    "3" => model::MsdLevel::Level3
+    "5" => model::MsdLevel::Level5
+    _ => model::MsdLevel::None
+  }
+}
+
+fn rohs_to_str(r : model::RohsLevel) -> String {
+  match r {
+    None => ""
+    Rohs => "rohs"
+    NonRohs => "non-rohs"
+    Exempt => "rohs-exempt"
+  }
+}
+
+fn rohs_from_str(s : String) -> model::RohsLevel {
+  match s.trim() {
+    "rohs" => model::RohsLevel::Rohs
+    "non-rohs" => model::RohsLevel::NonRohs
+    "rohs-exempt" => model::RohsLevel::Exempt
+    _ => model::RohsLevel::None
+  }
+}
+
+fn cell_at(row : ImmArray[String], idx : Int) -> String {
+  if idx >= 0 && idx < row.length() { row[idx] } else { "" }
+}
+
+fn cell_at_arr(row : Array[String], idx : Int) -> String {
+  if idx >= 0 && idx < row.length() { row[idx] } else { "" }
+}
+
+fn build_label_item_from_fields(
+  kind : model::TemplateKind,
+  fields : Array[String],
+  comp : model::Compliance,
+  vd_override : String,
+  row_index : Int,
+) -> Result[(render::LabelItem, String, String), String] {
+  match kind {
+    Box => {
+      let row = model::BoxRow::{
+        box_id: cell_at_arr(fields, 0),
+        pn: cell_at_arr(fields, 1),
+        qty: cell_at_arr(fields, 2),
+        mpn: cell_at_arr(fields, 3),
+        maker: cell_at_arr(fields, 4),
+        coo: cell_at_arr(fields, 5),
+        desc: cell_at_arr(fields, 6),
+        vd_override,
+      }
+      let p = model::build_box_payload(row, row_index)?
+      Ok((render::LabelItem::Box(p, comp), p.box_raw, p.pill_text))
+    }
+    P2 => {
+      let row = model::P2Row::{
+        s: cell_at_arr(fields, 0),
+        p: cell_at_arr(fields, 1),
+        qty: cell_at_arr(fields, 2),
+        mpn: cell_at_arr(fields, 3),
+        date: cell_at_arr(fields, 4),
+        lot: cell_at_arr(fields, 5),
+        maker: cell_at_arr(fields, 6),
+        coo: cell_at_arr(fields, 7),
+        ref_code: cell_at_arr(fields, 8),
+      }
+      let p = model::build_p2_payload(row, row_index)?
+      Ok((render::LabelItem::P2(p, comp), p.s_base, p.pill_text))
+    }
+    Mini => {
+      let row = model::MiniRow::{
+        pn: cell_at_arr(fields, 0),
+        qty: cell_at_arr(fields, 1),
+        mpn: cell_at_arr(fields, 2),
+      }
+      let p = model::build_mini_payload(row, row_index)?
+      Ok((render::LabelItem::Mini(p), p.pn, p.pill_text))
+    }
+  }
+}
+
+fn thermal_opts_for(kind : model::TemplateKind, cfg : model::PrintConfig) -> render::ThermalOptions {
+  let base = match kind {
+    Box =>
+    if cfg.box_thermal_landscape {
+      render::ThermalOptions::box_landscape_100x60()
+    } else {
+      render::ThermalOptions::default_for(model::TemplateKind::Box)
+    }
+    _ => render::ThermalOptions::default_for(kind)
+  }
+  render::ThermalOptions::{
+    width_mm: base.width_mm,
+    height_mm: base.height_mm,
+    offset_x_mm: cfg.offset_x_mm,
+    offset_y_mm: cfg.offset_y_mm,
+    rotation_deg: (base.rotation_deg + cfg.rotation_deg) % 360,
+  }
+}
+
+fn render_artifact(
+  kind : model::TemplateKind,
+  items : Array[render::LabelItem],
+  format : model::ExportFormat,
+  print_cfg : model::PrintConfig,
+  font_pack : render::FontPack,
+) -> Result[Bytes, String] {
+  match format {
+    ThermalPdf | ThermalPrint => {
+      render::build_thermal_pdf(items, thermal_opts_for(kind, print_cfg), font_pack)
+    }
+    A4Pdf => {
+      let opts = render::A4Options::{
+        draw_grid: print_cfg.a4_draw_grid,
+        offset_x_mm: print_cfg.offset_x_mm,
+        offset_y_mm: print_cfg.offset_y_mm,
+      }
+      render::build_a4_pdf(kind, items, opts, font_pack)
+    }
+    PngZip => render::build_png_zip(items, font_pack)
+  }
+}
+
+fn pad2(v : Int64) -> String {
+  if v < 10L { "0\{v}" } else { "\{v}" }
+}
+
+fn format_now_local(world : World) -> String {
+  let unix_sec = clock_now_ms(world) / 1000L
+  let tz_sec = os::utc_offset(world, unix_sec).unwrap_or(0)
+  let total_sec = unix_sec + tz_sec.to_int64()
+  let mut days = total_sec / 86400L
+  let mut rem = total_sec % 86400L
+  if rem < 0L {
+    rem += 86400L
+    days -= 1L
+  }
+  let hh = rem / 3600L
+  let mm = (rem % 3600L) / 60L
+  let ss = rem % 60L
+  // Howard Hinnant's civil_from_days
+  let z = days + 719468L
+  let era = (if z >= 0L { z } else { z - 146096L }) / 146097L
+  let doe = z - era * 146097L
+  let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+  let mut y = yoe + era * 400L
+  let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+  let mp = (5L * doy + 2L) / 153L
+  let d = doy - (153L * mp + 2L) / 5L + 1L
+  let m = mp + (if mp < 10L { 3L } else { -9L })
+  if m <= 2L { y += 1L }
+  "\{y}-\{pad2(m)}-\{pad2(d)} \{pad2(hh)}:\{pad2(mm)}:\{pad2(ss)}"
+}
+
+fn is_safe_printer_name(name : String) -> Bool {
+  let n = name.length()
+  if n == 0 || n > 128 {
+    return false
+  }
+  if name.code_unit_at(0) == 45 {
+    // Reject leading '-' to prevent lp option injection
+    return false
+  }
+  for i in 0..n {
+    let b = name.code_unit_at(i)
+    if b < 32 || b == 127 {
+      return false
+    }
+  }
+  true
+}
+
+fn dispatch_os_print(world : World, pdf_path : String, printer_name : String) -> Result[String, String] {
+  let printer = printer_name.trim()
+  if printer.length() > 0 && !is_safe_printer_name(printer) {
+    return Err("打印机名称无效（不能以 '-' 开头或包含控制字符）")
+  }
+  let sopts = proc::spawn_options()
+  let oopts = proc::output_options()
+  if os::is_windows() {
+    // Invoke explorer.exe directly with pdf_path as a single argv (NO cmd.exe shell parsing -> immune to &|^% injection).
+    let argv = ["explorer.exe", pdf_path]
+    match proc::output(world, argv, sopts, oopts) {
+      Ok(_) => Ok("已调用系统打开热敏 PDF（\{pdf_path}），可直接选择热敏打印机打印")
+      Err(e) => Err("调用系统打印失败: \{e.to_string()}")
+    }
+  } else if printer.length() > 0 {
+    let argv = ["lp", "-d", printer, "-o", "fit-to-page", "--", pdf_path]
+    match proc::output(world, argv, sopts, oopts) {
+      Ok(out) if out.status.success() => Ok("已发送至热敏打印机「\{printer}」打印")
+      Ok(out) => Err("打印命令返回错误（code=\{out.status.shell_code()}）：\{out.stderr.to_string()}")
+      Err(e) => Err("调用 lp 打印失败: \{e.to_string()}")
+    }
+  } else {
+    let opener = if os::os_name() == "linux" { "xdg-open" } else { "open" }
+    let argv = if opener == "open" { ["open", "--", pdf_path] } else { ["xdg-open", pdf_path] }
+    match proc::output(world, argv, sopts, oopts) {
+      Ok(_) => Ok("已打开精确尺寸热敏 PDF（可在预览中按 ⌘P 选择热敏机直打，或在设置中指定默认热敏打印机名实现一键静默打印）")
+      Err(e) => Err("打开热敏 PDF 失败: \{e.to_string()}")
+    }
+  }
+}
+
+fn u64_to_hex16(v : UInt64) -> String {
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::with_capacity(16)
+  for shift_i in 0..16 {
+    let shift = (15 - shift_i) * 4
+    let nib = ((v >> shift) & 15UL).to_int()
+    sb.write_string(hex.slice(nib, nib + 1))
+  }
+  sb.to_string()
+}
+
+/// Generate a 128-bit CSPRNG batch ID (`<kind>-<32hex>`), failing closed if OS RNG fails.
+fn new_batch_id(world : World, kind : model::TemplateKind) -> Result[String, String] {
+  let hi = match rand::random_u64(world) {
+    Ok(v) => v
+    Err(e) => return Err("系统随机数生成器不可用，已中止提交以防批次号碰撞: \{e.to_string()}")
+  }
+  let lo = match rand::random_u64(world) {
+    Ok(v) => v
+    Err(e) => return Err("系统随机数生成器不可用，已中止提交以防批次号碰撞: \{e.to_string()}")
+  }
+  Ok("\{kind.code()}-\{u64_to_hex16(hi)}\{u64_to_hex16(lo)}")
+}
+
+struct EngineState {
+  world : World
+  opts : Options
+  mut ledger : Option[store::Ledger]
+  mut font_pack : render::FontPack
+  mut print_cfg : model::PrintConfig
+  mut sync_cfg : model::SyncConfig
+  mut preview_seq : Int
+}
+
+fn EngineState::ensure_ledger(self : EngineState) -> Result[store::Ledger, String] {
+  match self.ledger {
+    Some(l) => Ok(l)
+    None => {
+      let db_path = join_path(self.opts.data_dir, "labels_v2.db")
+      let l = store::Ledger::open(self.world, db_path)?
+      self.ledger = Some(l)
+      Ok(l)
+    }
+  }
+}
+
+fn EngineState::refresh_history(
+  self : EngineState,
+  kind_filter : Option[model::TemplateKind],
+  keyword : String,
+) -> ImmArray[model::BatchView] {
+  match self.ensure_ledger() {
+    Ok(l) => {
+      match l.list_batches(kind_filter, keyword, 100) {
+        Ok(list) => to_batch_views(list)
+        Err(_) => ImmArray::from_array([])
+      }
+    }
+    Err(_) => ImmArray::from_array([])
+  }
+}
+
+fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Unit) -> Unit {
+  match cmd {
+    model::AppCmd::Start => {
+      let _ = fs::create_dir_all(st.world, st.opts.data_dir)
+      let _ = fs::create_dir_all(st.world, join_path(st.opts.data_dir, "previews"))
+      let _ = fs::create_dir_all(st.world, join_path(st.opts.data_dir, "print_spool"))
+      if st.opts.font_path.length() > 0 {
+        match fs::read_file(st.world, st.opts.font_path) {
+          Ok(ttf) => { st.font_pack = render::FontPack::with_cjk(ttf) }
+          Err(_) => ()
+        }
+      }
+      match st.ensure_ledger() {
+        Ok(l) => {
+          st.print_cfg = to_model_print(l.load_print_settings())
+          st.sync_cfg = to_model_sync(l.load_sync_settings())
+          let hist = st.refresh_history(None, "")
+          emit(model::AppEv::Ready(st.print_cfg, st.sync_cfg, hist))
+          if st.sync_cfg.enabled {
+            match l.sync_pull_from_remote(st.world, to_store_sync(st.sync_cfg)) {
+              Ok((cnt, cursor)) => {
+                st.sync_cfg = model::SyncConfig::{ ..st.sync_cfg, last_cursor: cursor }
+                let _ = l.save_sync_settings(to_store_sync(st.sync_cfg))
+                emit(model::AppEv::SyncCursorUpdated(cursor))
+                emit(model::AppEv::SyncStatus(true, "已连接团队同步（启动拉取 \{cnt} 批）"))
+                if cnt > 0 {
+                  emit(model::AppEv::HistoryLoaded(st.refresh_history(None, "")))
+                }
+              }
+              Err(e) => emit(model::AppEv::SyncStatus(false, e.to_string()))
+            }
+          } else {
+            emit(model::AppEv::SyncStatus(false, "本地离线模式（可在设置中启用团队防重同步）"))
+          }
+        }
+        Err(e) => emit(model::AppEv::Notice(true, e))
+      }
+    }
+
+    model::AppCmd::ImportFile(kind, path) => {
+      match fs::read_file(st.world, path) {
+        Ok(bytes) => {
+          match importer::import_file_bytes(kind, path, bytes) {
+            Ok(tbl) => {
+              let imm_rows : Array[ImmArray[String]] = Array::with_capacity(tbl.rows.length())
+              for i in 0..tbl.rows.length() {
+                imm_rows.push(ImmArray::from_array(tbl.rows[i]))
+              }
+              emit(model::AppEv::TableLoaded(kind, ImmArray::from_array(imm_rows), "已导入 \{tbl.rows.length()} 行数据"))
+            }
+            Err(e) => emit(model::AppEv::Notice(true, e))
+          }
+        }
+        Err(e) => emit(model::AppEv::Notice(true, "读取文件失败: \{e.to_string()}"))
+      }
+    }
+
+    model::AppCmd::PasteClipboard(kind, text) => {
+      match importer::parse_clipboard_paste(kind, text) {
+        Ok(tbl) => {
+          let imm_rows : Array[ImmArray[String]] = Array::with_capacity(tbl.rows.length())
+          for i in 0..tbl.rows.length() {
+            imm_rows.push(ImmArray::from_array(tbl.rows[i]))
+          }
+          emit(model::AppEv::TableLoaded(kind, ImmArray::from_array(imm_rows), "已从剪贴板粘贴 \{tbl.rows.length()} 行数据"))
+        }
+        Err(e) => emit(model::AppEv::Notice(true, e))
+      }
+    }
+
+    model::AppCmd::ExportSampleCsv(kind, save_path) => {
+      let data = importer::build_sample_csv(kind)
+      match fs::write_file(st.world, save_path, data) {
+        Ok(_) => emit(model::AppEv::ExportDone("示例模板已保存", save_path, save_path))
+        Err(e) => emit(model::AppEv::Notice(true, "保存示例模板失败: \{e.to_string()}"))
+      }
+    }
+
+    model::AppCmd::PreviewRow(kind, row, comp, vd_override) => {
+      let fields : Array[String] = Array::with_capacity(row.length())
+      for i in 0..row.length() {
+        fields.push(row[i])
+      }
+      match build_label_item_from_fields(kind, fields, comp, vd_override, 0) {
+        Ok((item, _, pill)) => {
+          let (pw, ph) = match kind {
+            Box => (510, 710)
+            P2 => (640, 460)
+            Mini => (600, 400)
+          }
+          match render::render_label_png(item, st.font_pack, width=pw, height=ph) {
+            Ok(png_bytes) => {
+              st.preview_seq += 1
+              let prev_path = join_path(join_path(st.opts.data_dir, "previews"), "preview_\{st.preview_seq}.png")
+              match fs::write_file(st.world, prev_path, png_bytes) {
+                Ok(_) => emit(model::AppEv::PreviewReady(prev_path, pill, ""))
+                Err(e) => emit(model::AppEv::PreviewReady("", pill, "写入预览缓存失败: \{e.to_string()}"))
+              }
+            }
+            Err(e) => emit(model::AppEv::PreviewReady("", "", e))
+          }
+        }
+        Err(e) => emit(model::AppEv::PreviewReady("", "", e))
+      }
+    }
+
+    model::AppCmd::PreviewSequence(kind, vendor, date, seed, count, reset) => {
+      if st.sync_cfg.enabled {
+        match store::sync_preview_sequence(st.world, to_store_sync(st.sync_cfg), kind, vendor, date, seed, count, reset) {
+          Ok(resp) => {
+            emit(model::AppEv::SequenceApplied(kind, ImmArray::from_array(resp.codes), "已按云端团队流水号分配 \{resp.codes.length()} 条（起始 #\{resp.next_number}）"))
+            return
+          }
+          Err(e) => {
+            emit(model::AppEv::Notice(true, "云端取号失败（Fail-Closed，未回退本地假号）：\{e.to_string()}"))
+            return
+          }
+        }
+      }
+      match st.ensure_ledger() {
+        Ok(l) => {
+          match l.preview_sequence(kind, vendor, date, seed, count, reset) {
+            Ok(seq) => emit(model::AppEv::SequenceApplied(kind, ImmArray::from_array(seq.codes), "已按本地流水号分配 \{seq.codes.length()} 条（起始 #\{seq.next_number}）"))
+            Err(e) => emit(model::AppEv::Notice(true, e))
+          }
+        }
+        Err(e) => emit(model::AppEv::Notice(true, e))
+      }
+    }
+
+    model::AppCmd::GenerateAndExport(req) => {
+      if req.rows.length() == 0 {
+        emit(model::AppEv::Notice(true, "请先在表格中输入或粘贴至少一行标签数据"))
+        return
+      }
+      let items : Array[render::LabelItem] = Array::with_capacity(req.rows.length())
+      let commit_items : Array[store::CommitItemInput] = Array::with_capacity(req.rows.length())
+      for i in 0..req.rows.length() {
+        let r = req.rows[i]
+        let fields : Array[String] = Array::with_capacity(r.length())
+        for c in 0..r.length() {
+          fields.push(cell_at(r, c))
+        }
+        match build_label_item_from_fields(req.kind, fields, req.compliance, req.vd_override, i) {
+          Ok((item, primary_code, _)) => {
+            items.push(item)
+            let row_json = json::to_string(StoredRowJson::{ fields, vd_override: req.vd_override })
+            commit_items.push(store::CommitItemInput::{
+              row_index: i,
+              full_code: primary_code,
+              payload_json: row_json,
+            })
+          }
+          Err(e) => {
+            emit(model::AppEv::Notice(true, e))
+            return
+          }
+        }
+      }
+
+      // 1. Render artifact FIRST so any render failure never pollutes the dedup ledger!
+      let artifact_bytes = match render_artifact(req.kind, items, req.format, st.print_cfg, st.font_pack) {
+        Ok(b) => b
+        Err(e) => {
+          emit(model::AppEv::Notice(true, e))
+          return
+        }
+      }
+
+      // 2. Commit batch atomically (cloud fail-closed first when sync is enabled, then local SQLite)
+      let batch_id = if req.retry_batch_id.trim().length() > 0 {
+        let candidate = req.retry_batch_id.trim()
+        if !model::is_safe_batch_id(candidate) {
+          emit(model::AppEv::Notice(true, "重试批次号无效，已中止导出"))
+          return
+        }
+        candidate
+      } else {
+        match new_batch_id(st.world, req.kind) {
+          Ok(id) => id
+          Err(e) => {
+            emit(model::AppEv::Notice(true, e))
+            return
+          }
+        }
+      }
+      let now_str = format_now_local(st.world)
+      let commit_req = store::CommitRequest::{
+        batch_id,
+        kind: req.kind,
+        source_mode: req.source_mode,
+        operator_name: st.sync_cfg.operator_name,
+        vendor_code: req.vendor_code,
+        date_code: req.date_code,
+        msd_level: msd_to_str(req.compliance.msd),
+        rohs_level: rohs_to_str(req.compliance.rohs),
+        created_at: now_str,
+        skip_conflicts: !req.dup_check,
+        sync_state: if st.sync_cfg.enabled { "synced" } else { "local" },
+        items: commit_items,
+      }
+
+      let ledger = match st.ensure_ledger() {
+        Ok(l) => l
+        Err(e) => {
+          emit(model::AppEv::Notice(true, e))
+          return
+        }
+      }
+
+      let mut local_mirror_warn = ""
+      if st.sync_cfg.enabled {
+        match store::sync_commit_batch(st.world, to_store_sync(st.sync_cfg), commit_req) {
+          Ok(_) => {
+            // Mirror committed batch locally (skip_conflicts=true since server already authorized it)
+            let local_mirror = store::CommitRequest::{ ..commit_req, skip_conflicts: true, sync_state: "synced" }
+            match ledger.commit_batch(local_mirror) {
+              Ok(_) => ()
+              Err(e) => {
+                local_mirror_warn = "（注意：云端已锁定批次，但本地镜像写入失败：\{e}，请点击「立即同步」补齐本地记录）"
+              }
+            }
+          }
+          Err(store::SyncError::Conflict(cs)) => {
+            emit(model::AppEv::ExportConflicts("云端检测到重复编码冲突，已中止导出", to_conflict_views(cs), ""))
+            return
+          }
+          Err(e) => {
+            // Fail-closed: preserve batch_id so retrying is idempotent and never double-claims
+            emit(model::AppEv::ExportConflicts(e.to_string(), ImmArray::from_array([]), batch_id))
+            return
+          }
+        }
+      } else {
+        match ledger.commit_batch(commit_req) {
+          Ok(out) if out.ok => ()
+          Ok(out) => {
+            emit(model::AppEv::ExportConflicts("本地查重检测到重复编码冲突，请修改后重试", to_conflict_views(out.conflicts), ""))
+            return
+          }
+          Err(e) => {
+            emit(model::AppEv::Notice(true, e))
+            return
+          }
+        }
+      }
+
+      // 3. Write file or send directly to thermal printer (batch is ALREADY committed -> refresh history even if write fails!)
+      let safe_stem = model::sanitize_batch_id(batch_id, "batch")
+      let out_path = if req.format == model::ExportFormat::ThermalPrint {
+        join_path(join_path(st.opts.data_dir, "print_spool"), "\{safe_stem}_thermal.pdf")
+      } else {
+        req.save_path
+      }
+      emit(model::AppEv::HistoryLoaded(st.refresh_history(None, "")))
+      match fs::write_file(st.world, out_path, artifact_bytes) {
+        Ok(_) => ()
+        Err(e) => {
+          emit(model::AppEv::Notice(true, "批次 \{batch_id} 已入库锁定，但写入文件失败（\{e.to_string()}）；请直接到「历史批次与补打」一键导出/补打，无需重复占号\{local_mirror_warn}"))
+          return
+        }
+      }
+
+      if req.format == model::ExportFormat::ThermalPrint {
+        match dispatch_os_print(st.world, out_path, st.print_cfg.printer_name) {
+          Ok(msg) => emit(model::AppEv::ExportDone("热敏打印已触发（批次 \{batch_id}）", "\{msg}\{local_mirror_warn}", out_path))
+          Err(e) => emit(model::AppEv::Notice(true, "\{e}（批次 \{batch_id} 已入库，可前往历史批次补打）\{local_mirror_warn}"))
+        }
+      } else {
+        emit(model::AppEv::ExportDone("导出成功（批次 \{batch_id}，共 \{items.length()} 张）", "\{out_path}\{local_mirror_warn}", out_path))
+      }
+    }
+
+    model::AppCmd::LoadHistory(kind_filter, kw) => {
+      emit(model::AppEv::HistoryLoaded(st.refresh_history(kind_filter, kw)))
+    }
+
+    model::AppCmd::ReprintBatch(batch_id, format, save_path) => {
+      let ledger = match st.ensure_ledger() {
+        Ok(l) => l
+        Err(e) => { emit(model::AppEv::Notice(true, e)); return }
+      }
+      let summary = match ledger.get_batch(batch_id) {
+        Ok(Some(b)) => b
+        Ok(None) => { emit(model::AppEv::Notice(true, "未找到批次 \{batch_id}")); return }
+        Err(e) => { emit(model::AppEv::Notice(true, e)); return }
+      }
+      if summary.status == "voided" {
+        emit(model::AppEv::Notice(true, "批次 \{batch_id} 已作废，禁止补打（如需重新打印请新建批次）"))
+        return
+      }
+      let kind = match summary.label_type {
+        "p2" => model::TemplateKind::P2
+        "mini" => model::TemplateKind::Mini
+        _ => model::TemplateKind::Box
+      }
+      let comp = model::Compliance::{
+        msd: msd_from_str(summary.msd_level),
+        rohs: rohs_from_str(summary.rohs_level),
+      }
+      let stored_items = match ledger.get_batch_items(batch_id) {
+        Ok(v) => v
+        Err(e) => { emit(model::AppEv::Notice(true, e)); return }
+      }
+      let render_items : Array[render::LabelItem] = []
+      for i in 0..stored_items.length() {
+        let decoded : Result[StoredRowJson, json::DecodeError] = json::from_str(stored_items[i].payload_json)
+        match decoded {
+          Ok(row_data) if row_data.fields.length() > 0 => {
+            match build_label_item_from_fields(kind, row_data.fields, comp, row_data.vd_override, i) {
+              Ok((item, _, _)) => render_items.push(item)
+              Err(e) => { emit(model::AppEv::Notice(true, "重建补打标签失败: \{e}")); return }
+            }
+          }
+          _ => {
+            emit(model::AppEv::Notice(true, "该批次为旧版迁移记录（仅含编码不含明细字段），无法直接补打"))
+            return
+          }
+        }
+      }
+      let artifact_bytes = match render_artifact(kind, render_items, format, st.print_cfg, st.font_pack) {
+        Ok(b) => b
+        Err(e) => { emit(model::AppEv::Notice(true, e)); return }
+      }
+      let safe_stem = model::sanitize_batch_id(batch_id, "reprint")
+      let out_path = if format == model::ExportFormat::ThermalPrint {
+        join_path(join_path(st.opts.data_dir, "print_spool"), "reprint_\{safe_stem}.pdf")
+      } else {
+        save_path
+      }
+      match fs::write_file(st.world, out_path, artifact_bytes) {
+        Ok(_) => ()
+        Err(e) => { emit(model::AppEv::Notice(true, "写入补打文件失败: \{e.to_string()}")); return }
+      }
+      if format == model::ExportFormat::ThermalPrint {
+        match dispatch_os_print(st.world, out_path, st.print_cfg.printer_name) {
+          Ok(msg) => emit(model::AppEv::ExportDone("历史批次补打已触发（\{batch_id}）", msg, out_path))
+          Err(e) => emit(model::AppEv::Notice(true, e))
+        }
+      } else {
+        emit(model::AppEv::ExportDone("历史批次补打文件已导出（共 \{render_items.length()} 张，不重复占号）", out_path, out_path))
+      }
+    }
+
+    model::AppCmd::VoidBatch(batch_id) => {
+      if st.sync_cfg.enabled {
+        match store::sync_void_batch(st.world, to_store_sync(st.sync_cfg), batch_id, st.sync_cfg.operator_name) {
+          Ok(_) => ()
+          Err(e) => {
+            emit(model::AppEv::Notice(true, "云端作废失败（未修改本地状态）：\{e.to_string()}"))
+            return
+          }
+        }
+      }
+      match st.ensure_ledger() {
+        Ok(l) => {
+          match l.void_batch(batch_id, st.sync_cfg.operator_name, format_now_local(st.world)) {
+            Ok(n) => {
+              emit(model::AppEv::HistoryLoaded(st.refresh_history(None, "")))
+              emit(model::AppEv::Notice(false, "已作废批次 \{batch_id}，释放 \{n} 条号段"))
+            }
+            Err(e) => emit(model::AppEv::Notice(true, e))
+          }
+        }
+        Err(e) => emit(model::AppEv::Notice(true, e))
+      }
+    }
+
+    model::AppCmd::SavePrintConfig(cfg) => {
+      st.print_cfg = cfg
+      match st.ensure_ledger() {
+        Ok(l) => {
+          match l.save_print_settings(to_store_print(cfg)) {
+            Ok(_) => emit(model::AppEv::Notice(false, "打印与偏移设置已保存"))
+            Err(e) => emit(model::AppEv::Notice(true, e))
+          }
+        }
+        Err(e) => emit(model::AppEv::Notice(true, e))
+      }
+    }
+
+    model::AppCmd::SaveSyncConfig(cfg) => {
+      // Preserve live engine cursor when endpoint is unchanged; reset cursor to 0 when switching servers!
+      let prev_ep = st.sync_cfg.endpoint.trim()
+      let next_ep = cfg.endpoint.trim()
+      let next_cursor = if prev_ep == next_ep { st.sync_cfg.last_cursor } else { 0L }
+      let merged = model::SyncConfig::{ ..cfg, endpoint: next_ep, last_cursor: next_cursor }
+      st.sync_cfg = merged
+      match st.ensure_ledger() {
+        Ok(l) => {
+          match l.save_sync_settings(to_store_sync(merged)) {
+            Ok(_) => {
+              emit(model::AppEv::SyncCursorUpdated(next_cursor))
+              let msg = if merged.enabled { "团队同步配置已保存（已启用）" } else { "已切换为本地离线模式" }
+              emit(model::AppEv::SyncStatus(merged.enabled, msg))
+              emit(model::AppEv::Notice(false, msg))
+            }
+            Err(e) => emit(model::AppEv::Notice(true, e))
+          }
+        }
+        Err(e) => emit(model::AppEv::Notice(true, e))
+      }
+    }
+
+    model::AppCmd::TestSync(cfg) => {
+      match store::sync_health(st.world, to_store_sync(cfg)) {
+        Ok(_) => {
+          emit(model::AppEv::SyncStatus(true, "团队同步服务连接正常"))
+          emit(model::AppEv::Notice(false, "测试连接成功：Cloudflare Workers + D1 服务在线且口令验证通过"))
+        }
+        Err(e) => {
+          emit(model::AppEv::SyncStatus(false, e.to_string()))
+          emit(model::AppEv::Notice(true, e.to_string()))
+        }
+      }
+    }
+
+    model::AppCmd::SyncPullNow => {
+      match st.ensure_ledger() {
+        Ok(l) => {
+          match l.sync_pull_from_remote(st.world, to_store_sync(st.sync_cfg)) {
+            Ok((cnt, cursor)) => {
+              st.sync_cfg = model::SyncConfig::{ ..st.sync_cfg, last_cursor: cursor }
+              let _ = l.save_sync_settings(to_store_sync(st.sync_cfg))
+              emit(model::AppEv::SyncCursorUpdated(cursor))
+              emit(model::AppEv::HistoryLoaded(st.refresh_history(None, "")))
+              emit(model::AppEv::SyncStatus(true, "同步完成（拉取 \{cnt} 批，游标 #\{cursor}）"))
+              emit(model::AppEv::Notice(false, "团队记录同步完成，本次更新 \{cnt} 批"))
+            }
+            Err(e) => {
+              emit(model::AppEv::SyncStatus(false, e.to_string()))
+              emit(model::AppEv::Notice(true, e.to_string()))
+            }
+          }
+        }
+        Err(e) => emit(model::AppEv::Notice(true, e))
+      }
+    }
+
+    model::AppCmd::MigrateLegacyDb(legacy_path) => {
+      match st.ensure_ledger() {
+        Ok(l) => {
+          match l.migrate_legacy_v1_db(st.world, legacy_path) {
+            Ok(n) => {
+              emit(model::AppEv::HistoryLoaded(st.refresh_history(None, "")))
+              emit(model::AppEv::Notice(false, "旧版历史库迁移完成，共导入 \{n} 条防重记录"))
+            }
+            Err(e) => emit(model::AppEv::Notice(true, e))
+          }
+        }
+        Err(e) => emit(model::AppEv::Notice(true, e))
+      }
+    }
+  }
+}
+
+pub fn run(world : World, opts : Options, cmds : Channel[model::AppCmd], evs : Channel[model::AppEv]) -> Unit {
+  let st = EngineState::{
+    world,
+    opts,
+    ledger: None,
+    font_pack: render::FontPack::empty(),
+    print_cfg: model::PrintConfig::default(),
+    sync_cfg: model::SyncConfig::default(),
+    preview_seq: 0,
+  }
+  let emit = fn(ev : model::AppEv) -> Unit {
+    let _ = evs.send(ev)
+  }
+  while cmds.recv() is Some(cmd) {
+    handle_cmd(st, cmd, emit)
+  }
+  match st.ledger {
+    Some(l) => l.close()
+    None => ()
+  }
+}

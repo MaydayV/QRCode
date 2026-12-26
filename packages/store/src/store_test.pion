@@ -1,0 +1,192 @@
+import "model"
+
+test "local ledger enforces active dedup, idempotency, reprint lookup, and void reclaim" {
+  let ledger = match Ledger::open_in_memory() {
+    Ok(l) => l
+    Err(e) => panic(e)
+  }
+  let req1 = CommitRequest::{
+    batch_id: "batch-001",
+    kind: model::TemplateKind::Box,
+    source_mode: "rule",
+    operator_name: "Alice",
+    vendor_code: "35911",
+    date_code: "1504",
+    msd_level: "0",
+    rohs_level: "rohs",
+    created_at: "2026-12-27 02:00:00",
+    skip_conflicts: false,
+    sync_state: "local",
+    items: [
+      CommitItemInput::{ row_index: 0, full_code: "35911150400001", payload_json: "{\"pn\":\"271061220106\"}" },
+      CommitItemInput::{ row_index: 1, full_code: "35911150400002", payload_json: "{\"pn\":\"271061220107\"}" },
+    ],
+  }
+  let out1 = match ledger.commit_batch(req1) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if !out1.ok || out1.inserted != 2 {
+    panic("expected 2 inserted")
+  }
+
+  // Idempotent retry with same batch_id succeeds without self-conflict
+  let retry = match ledger.commit_batch(req1) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if !retry.ok {
+    panic("idempotent retry should succeed")
+  }
+
+  // Different batch_id with overlapping code must be rejected with operator attribution
+  let req2 = CommitRequest::{
+    batch_id: "batch-002",
+    kind: model::TemplateKind::Box,
+    source_mode: "manual",
+    operator_name: "Bob",
+    vendor_code: "35911",
+    date_code: "1504",
+    msd_level: "",
+    rohs_level: "",
+    created_at: "2026-12-27 02:05:00",
+    skip_conflicts: false,
+    sync_state: "local",
+    items: [
+      CommitItemInput::{ row_index: 0, full_code: "35911150400002", payload_json: "{}" },
+    ],
+  }
+  let out2 = match ledger.commit_batch(req2) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if out2.ok || out2.conflicts.length() != 1 || out2.conflicts[0].existing_operator != "Alice" {
+    panic("expected conflict attributed to Alice")
+  }
+
+  // Sequence preview continues automatically from 00003
+  let seq = match ledger.preview_sequence(model::TemplateKind::Box, "35911", "1504", "00001", 2, false) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if seq.codes.length() != 2 || seq.codes[0] != "35911150400003" || seq.codes[1] != "35911150400004" {
+    panic("unexpected sequence continuation")
+  }
+
+  // Reprint lookup returns stored payloads
+  let items = match ledger.get_batch_items("batch-001") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if items.length() != 2 || items[0].payload_json != "{\"pn\":\"271061220106\"}" {
+    panic("expected stored payload for reprint")
+  }
+
+  // Voiding batch-001 releases the active lock so batch-002 can now reclaim the code
+  let voided = match ledger.void_batch("batch-001", "Admin", "2026-12-27 02:10:00") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if voided != 2 {
+    panic("expected 2 voided items")
+  }
+  let out3 = match ledger.commit_batch(req2) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if !out3.ok || out3.inserted != 1 {
+    panic("reclaim after void should succeed")
+  }
+
+  ledger.close()
+}
+
+test "sync settings and print settings persist cleanly" {
+  let ledger = match Ledger::open_in_memory() {
+    Ok(l) => l
+    Err(e) => panic(e)
+  }
+  let cfg = SyncSettings::{
+    enabled: true,
+    endpoint: "https://label-sync.example.workers.dev",
+    team_token: "secret-team-key",
+    operator_name: "Colin",
+    last_cursor: 42L,
+  }
+  match ledger.save_sync_settings(cfg) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let loaded = ledger.load_sync_settings()
+  if !loaded.enabled || loaded.operator_name != "Colin" || loaded.last_cursor != 42L {
+    panic("sync settings roundtrip mismatch")
+  }
+  ledger.close()
+}
+
+test "red-team hardening: strict local http host check, payload idempotency, and width rollover" {
+  // 1. Strict local HTTP endpoint check rejects domain spoofing and userinfo smuggling
+  if !is_local_http_endpoint("http://127.0.0.1:8787") || !is_local_http_endpoint("http://localhost:8787") || !is_local_http_endpoint("http://[::1]:8787") {
+    panic("expected genuine loopback http endpoints to be allowed")
+  }
+  if is_local_http_endpoint("http://localhost.attacker.tld") || is_local_http_endpoint("http://127.0.0.1.nip.io") || is_local_http_endpoint("http://localhost@attacker.tld") {
+    panic("spoofed http endpoint must be rejected")
+  }
+
+  let ledger = match Ledger::open_in_memory() {
+    Ok(l) => l
+    Err(e) => panic(e)
+  }
+
+  // 2. Width rollover 9999 -> 10000 -> 10001
+  let req = CommitRequest::{
+    batch_id: "batch-roll-1",
+    kind: model::TemplateKind::Box,
+    source_mode: "rule",
+    operator_name: "Alice",
+    vendor_code: "35911",
+    date_code: "1504",
+    msd_level: "",
+    rohs_level: "",
+    created_at: "2026-12-27 02:00:00",
+    skip_conflicts: false,
+    sync_state: "local",
+    items: [
+      CommitItemInput::{ row_index: 0, full_code: "3591115049999", payload_json: "{}" },
+      CommitItemInput::{ row_index: 1, full_code: "35911150410000", payload_json: "{}" },
+    ],
+  }
+  match ledger.commit_batch(req) {
+    Ok(v) if v.ok => ()
+    _ => panic("rollover commit failed")
+  }
+  let seq = match ledger.preview_sequence(model::TemplateKind::Box, "35911", "1504", "0001", 2, false) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if seq.codes[0] != "35911150410001" || seq.codes[1] != "35911150410002" {
+    panic("sequence rollover stalled")
+  }
+
+  // 3. Mutated payload with same batch_id must error (never silently succeed)
+  let mutated = CommitRequest::{
+    ..req,
+    items: [CommitItemInput::{ row_index: 0, full_code: "35911150410099", payload_json: "{}" }],
+  }
+  match ledger.commit_batch(mutated) {
+    Ok(_) => panic("mutated batch_id reuse must be rejected")
+    Err(_) => ()
+  }
+
+  // 4. Exact get_batch lookup + void blocks reuse of same batch_id
+  match ledger.get_batch("batch-roll-1") {
+    Ok(Some(b)) if b.batch_id == "batch-roll-1" && b.status == "active" => ()
+    _ => panic("get_batch failed")
+  }
+  let _ = ledger.void_batch("batch-roll-1", "Admin", "2026-12-27 02:10:00")
+  match ledger.commit_batch(req) {
+    Ok(_) => panic("voided batch_id reuse must be rejected")
+    Err(_) => ()
+  }
+  ledger.close()
+}

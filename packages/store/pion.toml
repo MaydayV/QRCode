@@ -1,0 +1,12 @@
+[package]
+name = "store"
+version = "2.0.0"
+
+[dependencies]
+model = { path = "../model" }
+fs = { std = true }
+json = { std = true }
+fetch = { std = true }
+sqlite = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "sqlite-v0.1.20", subdir = "packages/sqlite", version = "0.1.20", registry = "https://github.com/AFK-surf/pion-packages.git" }
+time = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "time-v0.2.1", subdir = "packages/time", version = "0.2.1", registry = "https://github.com/AFK-surf/pion-packages.git" }
+uuid = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "uuid-v0.1.1", subdir = "packages/uuid", version = "0.1.1", registry = "https://github.com/AFK-surf/pion-packages.git" }

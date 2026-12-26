@@ -1,0 +1,565 @@
+// Reactive UI state for the Invar render thread (zero World/IO calls).
+
+import "desktop_tokens"
+import "desktop_ui"
+import "hostapi"
+import "model"
+import "signals"
+import "ui"
+import "view"
+
+#derive(Eq)
+pub enum Tab {
+  Workbench
+  History
+  Settings
+}
+
+pub fn app_look(dark : Bool) -> desktop_tokens::SuitePreset {
+  desktop_tokens::SuitePreset::default()
+  .with_dark(dark)
+  .with_canvas_tone(if dark { desktop_tokens::CanvasTone::ElevatedDark } else { desktop_tokens::CanvasTone::RecessedLight })
+}
+
+fn always_new[T](_a : T, _b : T) -> Bool {
+  false
+}
+
+pub fn kind_headers(kind : model::TemplateKind) -> Array[String] {
+  match kind {
+    Box => ["BOX ID", "P/N", "QTY", "MPN (QVL)", "Maker", "4L", "P/N 描述"]
+    P2 => ["P2", "PN", "QTY", "MPN (QVL)", "DATE", "Lot No.", "Manufacturer", "4L", "REF"]
+    Mini => ["PN", "QTY", "MPN (QVL)"]
+  }
+}
+
+pub fn kind_sample_row(kind : model::TemplateKind) -> Array[String] {
+  match kind {
+    Box => ["359111432000001", "271061220106", "10000", "RC0402FR-0722RL", "YAGEO", "TW", "厚膜电阻 0402 22Ω ±1%"]
+    P2 => ["359111504001FA", "271061220106", "4000", "RC0402FR-0722RL", "1504", "150411A", "YAGEO", "TW", "R0000000"]
+    Mini => ["271061220106", "4000", "RC0402FR-0722RL"]
+  }
+}
+
+pub fn kind_from_index(idx : Int) -> model::TemplateKind {
+  match idx {
+    1 => model::TemplateKind::P2
+    2 => model::TemplateKind::Mini
+    _ => model::TemplateKind::Box
+  }
+}
+
+pub fn kind_to_index(k : model::TemplateKind) -> Int {
+  match k {
+    Box => 0
+    P2 => 1
+    Mini => 2
+  }
+}
+
+pub fn msd_from_code(v : String) -> model::MsdLevel {
+  match v {
+    "0" => model::MsdLevel::Level0
+    "2" => model::MsdLevel::Level2
+    "3" => model::MsdLevel::Level3
+    "5" => model::MsdLevel::Level5
+    _ => model::MsdLevel::None
+  }
+}
+
+pub fn rohs_from_code(v : String) -> model::RohsLevel {
+  match v {
+    "rohs" => model::RohsLevel::Rohs
+    "non-rohs" => model::RohsLevel::NonRohs
+    "rohs-exempt" => model::RohsLevel::Exempt
+    _ => model::RohsLevel::None
+  }
+}
+
+pub struct TableRow {
+  pub id : Int
+  pub cells : Array[ui::Field]
+}
+
+pub struct App {
+  pub send : (model::AppCmd) -> Unit
+  pub preset : signals::Signal[desktop_tokens::SuitePreset]
+  pub dark : signals::Signal[Bool]
+  pub toasts : desktop_ui::SonnerHost
+  pub alerts : desktop_ui::AlertDialogHost
+  pub tab : signals::Signal[Tab]
+
+  // Workbench state
+  pub template_idx : signals::Signal[Int]
+  pub dup_check : signals::Signal[Bool]
+  pub rule_mode : signals::Signal[Bool]
+  pub msd_code : signals::Signal[String]
+  pub rohs_code : signals::Signal[String]
+  pub vendor_field : ui::Field
+  pub date_field : ui::Field
+  pub seed_field : ui::Field
+  pub reset_chain : signals::Signal[Bool]
+
+  pub rows : signals::Signal[Array[TableRow]]
+  pub selected_row_idx : signals::Signal[Int]
+  pub next_row_id : signals::Ref[Int]
+
+  // Live preview
+  pub preview_path : signals::Signal[String]
+  pub preview_pill : signals::Signal[String]
+  pub preview_err : signals::Signal[String]
+  pub busy : signals::Signal[Bool]
+
+  // Conflicts / idempotent retry
+  pub conflict_title : signals::Signal[String]
+  pub conflicts : signals::Signal[ImmArray[model::ConflictView]]
+  pub retry_batch_id : signals::Signal[String]
+  pub last_export_format : signals::Ref[model::ExportFormat]
+  pub last_save_path : signals::Ref[String]
+
+  // History
+  pub history : signals::Signal[ImmArray[model::BatchView]]
+  pub history_filter_idx : signals::Signal[Int]
+  pub history_search : ui::Field
+
+  // Print & Sync settings
+  pub box_thermal_landscape : signals::Signal[Bool]
+  pub a4_draw_grid : signals::Signal[Bool]
+  pub rotation_code : signals::Signal[String]
+  pub offset_x_field : ui::Field
+  pub offset_y_field : ui::Field
+  pub printer_field : ui::Field
+
+  pub sync_enabled : signals::Signal[Bool]
+  pub sync_endpoint_field : ui::Field
+  pub sync_token_field : ui::Field
+  pub sync_operator_field : ui::Field
+  pub sync_cursor : signals::Ref[Int64]
+  pub sync_online : signals::Signal[Bool]
+  pub sync_status_text : signals::Signal[String]
+}
+
+fn make_row_fields(id : Int, values : Array[String], col_count : Int) -> TableRow {
+  let cells : Array[ui::Field] = Array::with_capacity(col_count)
+  for c in 0..col_count {
+    let text = if c < values.length() { values[c] } else { "" }
+    cells.push(ui::Field::new(text=text))
+  }
+  TableRow::{ id, cells }
+}
+
+pub fn App::new(send : (model::AppCmd) -> Unit, dark_init : Bool) -> App {
+  let init_row = make_row_fields(1, kind_sample_row(model::TemplateKind::Box), 7)
+  App::{
+    send,
+    preset: signals::signal(app_look(dark_init)),
+    dark: signals::signal(dark_init),
+    toasts: desktop_ui::SonnerHost::new(key="label-toasts"),
+    alerts: desktop_ui::AlertDialogHost::new(),
+    tab: signals::signal(Tab::Workbench),
+
+    template_idx: signals::signal(0),
+    dup_check: signals::signal(true),
+    rule_mode: signals::signal(false),
+    msd_code: signals::signal("0"),
+    rohs_code: signals::signal("rohs"),
+    vendor_field: ui::Field::new(text="35911"),
+    date_field: ui::Field::new(text="1504"),
+    seed_field: ui::Field::new(text="00001"),
+    reset_chain: signals::signal(false),
+
+    rows: signals::signal_by([init_row], same=always_new),
+    selected_row_idx: signals::signal(0),
+    next_row_id: signals::ref_new(2),
+
+    preview_path: signals::signal(""),
+    preview_pill: signals::signal(""),
+    preview_err: signals::signal(""),
+    busy: signals::signal(false),
+
+    conflict_title: signals::signal(""),
+    conflicts: signals::signal_by(ImmArray::from_array([]), same=always_new),
+    retry_batch_id: signals::signal(""),
+    last_export_format: signals::ref_new(model::ExportFormat::ThermalPdf),
+    last_save_path: signals::ref_new(""),
+
+    history: signals::signal_by(ImmArray::from_array([]), same=always_new),
+    history_filter_idx: signals::signal(0),
+    history_search: ui::Field::new(text=""),
+
+    box_thermal_landscape: signals::signal(true),
+    a4_draw_grid: signals::signal(true),
+    rotation_code: signals::signal("0"),
+    offset_x_field: ui::Field::new(text="0"),
+    offset_y_field: ui::Field::new(text="0"),
+    printer_field: ui::Field::new(text=""),
+
+    sync_enabled: signals::signal(false),
+    sync_endpoint_field: ui::Field::new(text=""),
+    sync_token_field: ui::Field::new(text=""),
+    sync_operator_field: ui::Field::new(text=""),
+    sync_cursor: signals::ref_new(0L),
+    sync_online: signals::signal(false),
+    sync_status_text: signals::signal("本地离线模式"),
+  }
+}
+
+pub fn App::active_kind(self : App) -> model::TemplateKind {
+  kind_from_index(self.template_idx.get())
+}
+
+pub fn App::active_kind_untracked(self : App) -> model::TemplateKind {
+  kind_from_index(self.template_idx.untracked())
+}
+
+pub fn App::compliance_untracked(self : App) -> model::Compliance {
+  model::Compliance::{
+    msd: msd_from_code(self.msd_code.untracked()),
+    rohs: rohs_from_code(self.rohs_code.untracked()),
+  }
+}
+
+pub fn App::clear_conflicts(self : App) -> Unit {
+  self.conflict_title.set("")
+  self.conflicts.set(ImmArray::from_array([]))
+  self.retry_batch_id.set("")
+}
+
+pub fn App::switch_template(self : App, idx : Int) -> Unit {
+  if idx == self.template_idx.untracked() {
+    return
+  }
+  self.template_idx.set(idx)
+  let kind = kind_from_index(idx)
+  let cols = kind_headers(kind).length()
+  let id = self.next_row_id.v
+  self.next_row_id.v = id + 1
+  let sample = make_row_fields(id, kind_sample_row(kind), cols)
+  self.rows.set([sample])
+  self.selected_row_idx.set(0)
+  self.clear_conflicts()
+  self.request_preview()
+}
+
+pub fn App::add_empty_row(self : App) -> Unit {
+  let kind = self.active_kind_untracked()
+  let cols = kind_headers(kind).length()
+  let cur = self.rows.untracked()
+  let next : Array[TableRow] = Array::with_capacity(cur.length() + 1)
+  for i in 0..cur.length() {
+    next.push(cur[i])
+  }
+  let id = self.next_row_id.v
+  self.next_row_id.v = id + 1
+  next.push(make_row_fields(id, [], cols))
+  self.rows.set(next)
+  self.selected_row_idx.set(next.length() - 1)
+  self.clear_conflicts()
+}
+
+pub fn App::delete_row(self : App, idx : Int) -> Unit {
+  let cur = self.rows.untracked()
+  if cur.length() <= 1 || idx < 0 || idx >= cur.length() {
+    return
+  }
+  let next : Array[TableRow] = Array::with_capacity(cur.length() - 1)
+  for i in 0..cur.length() {
+    if i != idx {
+      next.push(cur[i])
+    }
+  }
+  self.rows.set(next)
+  let sel = self.selected_row_idx.untracked()
+  let new_sel = if sel >= next.length() { next.length() - 1 } else { sel }
+  self.selected_row_idx.set(new_sel)
+  self.clear_conflicts()
+  self.request_preview()
+}
+
+pub fn App::clear_table(self : App) -> Unit {
+  let kind = self.active_kind_untracked()
+  let cols = kind_headers(kind).length()
+  let id = self.next_row_id.v
+  self.next_row_id.v = id + 1
+  self.rows.set([make_row_fields(id, [], cols)])
+  self.selected_row_idx.set(0)
+  self.preview_path.set("")
+  self.preview_pill.set("")
+  self.preview_err.set("")
+  self.clear_conflicts()
+}
+
+pub fn App::load_table_rows(self : App, kind : model::TemplateKind, raw_rows : ImmArray[ImmArray[String]]) -> Unit {
+  let cols = kind_headers(kind).length()
+  let out : Array[TableRow] = Array::with_capacity(raw_rows.length())
+  for i in 0..raw_rows.length() {
+    let r = raw_rows[i]
+    let arr : Array[String] = Array::with_capacity(r.length())
+    for c in 0..r.length() {
+      arr.push(r[c])
+    }
+    let id = self.next_row_id.v
+    self.next_row_id.v = id + 1
+    out.push(make_row_fields(id, arr, cols))
+  }
+  if out.length() == 0 {
+    let id = self.next_row_id.v
+    self.next_row_id.v = id + 1
+    out.push(make_row_fields(id, [], cols))
+  }
+  self.template_idx.set(kind_to_index(kind))
+  self.rows.set(out)
+  self.selected_row_idx.set(0)
+  self.clear_conflicts()
+  self.request_preview()
+}
+
+pub fn App::collect_rows_imm(self : App) -> ImmArray[ImmArray[String]] {
+  let cur = self.rows.untracked()
+  let out : Array[ImmArray[String]] = Array::with_capacity(cur.length())
+  for i in 0..cur.length() {
+    let r = cur[i]
+    let vals : Array[String] = Array::with_capacity(r.cells.length())
+    for c in 0..r.cells.length() {
+      vals.push(r.cells[c].text().trim())
+    }
+    out.push(ImmArray::from_array(vals))
+  }
+  ImmArray::from_array(out)
+}
+
+pub fn App::request_preview(self : App) -> Unit {
+  let cur = self.rows.untracked()
+  if cur.length() == 0 {
+    return
+  }
+  let sel = {
+    let s = self.selected_row_idx.untracked()
+    if s < 0 { 0 } else if s >= cur.length() { cur.length() - 1 } else { s }
+  }
+  let row = cur[sel]
+  let vals : Array[String] = Array::with_capacity(row.cells.length())
+  for c in 0..row.cells.length() {
+    vals.push(row.cells[c].text().trim())
+  }
+  let vd = self.vendor_field.text().trim()
+  (self.send)(model::AppCmd::PreviewRow(self.active_kind_untracked(), ImmArray::from_array(vals), self.compliance_untracked(), vd))
+}
+
+pub fn App::dispatch_export(self : App, format : model::ExportFormat, save_path : String, retry_batch_id : String) -> Unit {
+  let kind = self.active_kind_untracked()
+  let rows = self.collect_rows_imm()
+  self.last_export_format.v = format
+  self.last_save_path.v = save_path
+  self.busy.set(true)
+  self.clear_conflicts()
+  let req = model::ExportRequest::{
+    kind,
+    rows,
+    compliance: self.compliance_untracked(),
+    vd_override: self.vendor_field.text().trim(),
+    source_mode: if self.rule_mode.untracked() { "rule" } else { "manual" },
+    vendor_code: self.vendor_field.text().trim(),
+    date_code: self.date_field.text().trim(),
+    dup_check: self.dup_check.untracked(),
+    format,
+    save_path,
+    retry_batch_id,
+  }
+  (self.send)(model::AppCmd::GenerateAndExport(req))
+}
+
+pub fn App::save_print_settings(self : App) -> Unit {
+  let ox = self.offset_x_field.text().trim().to_double().unwrap_or(0.0)
+  let oy = self.offset_y_field.text().trim().to_double().unwrap_or(0.0)
+  let rot = self.rotation_code.untracked().to_int().unwrap_or(0)
+  let cfg = model::PrintConfig::{
+    box_thermal_landscape: self.box_thermal_landscape.untracked(),
+    offset_x_mm: ox,
+    offset_y_mm: oy,
+    rotation_deg: rot,
+    a4_draw_grid: self.a4_draw_grid.untracked(),
+    printer_name: self.printer_field.text().trim(),
+  }
+  (self.send)(model::AppCmd::SavePrintConfig(cfg))
+}
+
+pub fn App::current_sync_config(self : App) -> model::SyncConfig {
+  model::SyncConfig::{
+    enabled: self.sync_enabled.untracked(),
+    endpoint: self.sync_endpoint_field.text().trim(),
+    team_token: self.sync_token_field.text().trim(),
+    operator_name: self.sync_operator_field.text().trim(),
+    last_cursor: self.sync_cursor.v,
+  }
+}
+
+pub fn App::apply(self : App, ev : model::AppEv) -> Unit {
+  match ev {
+    model::AppEv::Ready(pcfg, scfg, hist) => {
+      self.box_thermal_landscape.set(pcfg.box_thermal_landscape)
+      self.a4_draw_grid.set(pcfg.a4_draw_grid)
+      self.rotation_code.set(pcfg.rotation_deg.to_string())
+      self.offset_x_field.set(pcfg.offset_x_mm.to_string())
+      self.offset_y_field.set(pcfg.offset_y_mm.to_string())
+      self.printer_field.set(pcfg.printer_name)
+
+      self.sync_enabled.set(scfg.enabled)
+      self.sync_endpoint_field.set(scfg.endpoint)
+      self.sync_token_field.set(scfg.team_token)
+      self.sync_operator_field.set(scfg.operator_name)
+      self.sync_cursor.v = scfg.last_cursor
+
+      self.history.set(hist)
+      self.request_preview()
+    }
+
+    model::AppEv::TableLoaded(kind, raw_rows, msg) => {
+      self.load_table_rows(kind, raw_rows)
+      let _ = self.toasts.show(fn() { msg }, kind=desktop_ui::ToastKind::Success)
+    }
+
+    model::AppEv::SequenceApplied(kind, codes, msg) => {
+      if kind_to_index(kind) == self.template_idx.untracked() {
+        let cur = self.rows.untracked()
+        let cols = kind_headers(kind).length()
+        let next : Array[TableRow] = Array::with_capacity(codes.length())
+        for i in 0..codes.length() {
+          if i < cur.length() {
+            cur[i].cells[0].set(codes[i])
+            if kind_to_index(kind) == 1 && cur[i].cells.length() > 4 {
+              cur[i].cells[4].set(self.date_field.text().trim())
+            }
+            next.push(cur[i])
+          } else {
+            let id = self.next_row_id.v
+            self.next_row_id.v = id + 1
+            let r = make_row_fields(id, [codes[i]], cols)
+            if kind_to_index(kind) == 1 && r.cells.length() > 4 {
+              r.cells[4].set(self.date_field.text().trim())
+            }
+            next.push(r)
+          }
+        }
+        self.rows.set(next)
+        self.request_preview()
+      }
+      let _ = self.toasts.show(fn() { msg }, kind=desktop_ui::ToastKind::Success)
+    }
+
+    model::AppEv::PreviewReady(path, pill, err) => {
+      self.preview_path.set(path)
+      self.preview_pill.set(pill)
+      self.preview_err.set(err)
+    }
+
+    model::AppEv::ExportDone(title, detail, out_path) => {
+      self.busy.set(false)
+      self.clear_conflicts()
+      let action = if out_path.length() > 0 && hostapi::reveals_files() {
+        Some(desktop_ui::NoticeAction::new(fn() { "在访达/文件夹中显示" }, fn() { let _ = hostapi::reveal_file(out_path) }))
+      } else {
+        None
+      }
+      match action {
+        Some(act) => {
+          let _ = self.toasts.show(fn() { title }, kind=desktop_ui::ToastKind::Success, description=fn() { detail }, action=act)
+        }
+        None => {
+          let _ = self.toasts.show(fn() { title }, kind=desktop_ui::ToastKind::Success, description=fn() { detail })
+        }
+      }
+    }
+
+    model::AppEv::ExportConflicts(title, list, retry_id) => {
+      self.busy.set(false)
+      self.conflict_title.set(title)
+      self.conflicts.set(list)
+      self.retry_batch_id.set(retry_id)
+      let _ = self.toasts.show(fn() { title }, kind=desktop_ui::ToastKind::Danger)
+    }
+
+    model::AppEv::HistoryLoaded(list) => {
+      self.history.set(list)
+    }
+
+    model::AppEv::SyncStatus(online, msg) => {
+      self.sync_online.set(online)
+      self.sync_status_text.set(msg)
+    }
+
+    model::AppEv::SyncCursorUpdated(cursor) => {
+      self.sync_cursor.v = cursor
+    }
+
+    model::AppEv::Notice(is_err, msg) => {
+      self.busy.set(false)
+      let kind = if is_err { desktop_ui::ToastKind::Danger } else { desktop_ui::ToastKind::Info }
+      let _ = self.toasts.show(fn() { msg }, kind=kind)
+    }
+  }
+}
+
+#render_thread
+fn poll_save_path(
+  v : view::View,
+  ask : hostapi::SavePath,
+  on_picked : (String) -> Unit,
+) -> Unit {
+  match ask.result() {
+    hostapi::SavePathResult::Picking => {
+      let _ = v.at_moment(v.logic_at() + 60.0, fn() { poll_save_path(v, ask, on_picked) }, later=true)
+    }
+    hostapi::SavePathResult::Picked(path) => {
+      ask.end()
+      on_picked(path)
+    }
+    hostapi::SavePathResult::CalledOff => ask.end()
+    hostapi::SavePathResult::Failed => ask.end()
+  }
+}
+
+#render_thread
+pub fn ask_save_path(v : view::View, default_name : String, on_picked : (String) -> Unit) -> Unit {
+  match hostapi::pick_save_path(default_name) {
+    Some(ask) => {
+      let _ = v.at_moment(v.logic_at() + 60.0, fn() { poll_save_path(v, ask, on_picked) }, later=true)
+    }
+    None => ()
+  }
+}
+
+#render_thread
+fn poll_clipboard_paste(
+  v : view::View,
+  app : App,
+  cr : hostapi::ClipRead,
+  tries_left : Int,
+) -> Unit {
+  match cr.got() {
+    Some(got) => {
+      if got.text.trim().length() > 0 {
+        (app.send)(model::AppCmd::PasteClipboard(app.active_kind_untracked(), got.text))
+      } else {
+        let _ = app.toasts.show(fn() { "剪贴板中没有可粘贴的表格文本" }, kind=desktop_ui::ToastKind::Warning)
+      }
+    }
+    None => {
+      if tries_left > 1 {
+        let _ = v.at_moment(v.logic_at() + 40.0, fn() { poll_clipboard_paste(v, app, cr, tries_left - 1) }, later=true)
+      }
+    }
+  }
+}
+
+#render_thread
+pub fn ask_clipboard_paste(v : view::View, app : App) -> Unit {
+  match hostapi::clip_read() {
+    Some(cr) => {
+      let _ = v.at_moment(v.logic_at() + 40.0, fn() { poll_clipboard_paste(v, app, cr, 30) }, later=true)
+    }
+    None => {
+      let _ = app.toasts.show(fn() { "无法读取系统剪贴板" }, kind=desktop_ui::ToastKind::Warning)
+    }
+  }
+}

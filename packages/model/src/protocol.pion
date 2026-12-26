@@ -1,0 +1,133 @@
+// Shared Send-safe command/event protocol between the Invar render thread (`screens`)
+// and the background World worker thread (`engine`).
+
+#derive(Eq)
+pub enum ExportFormat {
+  ThermalPdf
+  ThermalPrint
+  A4Pdf
+  PngZip
+}
+
+pub fn ExportFormat::label(self : ExportFormat) -> String {
+  match self {
+    ThermalPdf => "热敏 PDF"
+    ThermalPrint => "热敏直打"
+    A4Pdf => "A4 拼版 PDF"
+    PngZip => "PNG 压缩包 (ZIP)"
+  }
+}
+
+pub fn ExportFormat::default_filename(self : ExportFormat, kind : TemplateKind) -> String {
+  let prefix = kind.code()
+  match self {
+    ThermalPdf => "\{prefix}-thermal-labels.pdf"
+    ThermalPrint => "\{prefix}-thermal-print.pdf"
+    A4Pdf => "\{prefix}-a4-labels.pdf"
+    PngZip => "\{prefix}-labels.zip"
+  }
+}
+
+pub struct PrintConfig {
+  pub box_thermal_landscape : Bool
+  pub offset_x_mm : Double
+  pub offset_y_mm : Double
+  pub rotation_deg : Int
+  pub a4_draw_grid : Bool
+  pub printer_name : String
+}
+
+pub fn PrintConfig::default() -> PrintConfig {
+  PrintConfig::{
+    box_thermal_landscape: true,
+    offset_x_mm: 0.0,
+    offset_y_mm: 0.0,
+    rotation_deg: 0,
+    a4_draw_grid: true,
+    printer_name: "",
+  }
+}
+
+pub struct SyncConfig {
+  pub enabled : Bool
+  pub endpoint : String
+  pub team_token : String
+  pub operator_name : String
+  pub last_cursor : Int64
+}
+
+pub fn SyncConfig::default() -> SyncConfig {
+  SyncConfig::{
+    enabled: false,
+    endpoint: "",
+    team_token: "",
+    operator_name: "",
+    last_cursor: 0L,
+  }
+}
+
+pub struct ConflictView {
+  pub row : Int
+  pub code : String
+  pub reason : String
+  pub existing_batch_id : String
+  pub existing_operator : String
+}
+
+pub struct BatchView {
+  pub batch_id : String
+  pub label_type : String
+  pub source_mode : String
+  pub operator_name : String
+  pub row_count : Int
+  pub status : String
+  pub sync_state : String
+  pub created_at : String
+  pub first_code : String
+  pub last_code : String
+}
+
+pub struct ExportRequest {
+  pub kind : TemplateKind
+  pub rows : ImmArray[ImmArray[String]]
+  pub compliance : Compliance
+  pub vd_override : String
+  pub source_mode : String
+  pub vendor_code : String
+  pub date_code : String
+  pub dup_check : Bool
+  pub format : ExportFormat
+  pub save_path : String
+  pub retry_batch_id : String
+}
+
+pub enum AppCmd {
+  Start
+  ImportFile(TemplateKind, String)
+  PasteClipboard(TemplateKind, String)
+  ExportSampleCsv(TemplateKind, String)
+  PreviewRow(TemplateKind, ImmArray[String], Compliance, String)
+  PreviewSequence(TemplateKind, String, String, String, Int, Bool)
+  GenerateAndExport(ExportRequest)
+  LoadHistory(Option[TemplateKind], String)
+  ReprintBatch(String, ExportFormat, String)
+  VoidBatch(String)
+  SavePrintConfig(PrintConfig)
+  SaveSyncConfig(SyncConfig)
+  TestSync(SyncConfig)
+  SyncPullNow
+  MigrateLegacyDb(String)
+}
+
+pub enum AppEv {
+  Ready(PrintConfig, SyncConfig, ImmArray[BatchView])
+  TableLoaded(TemplateKind, ImmArray[ImmArray[String]], String)
+  SequenceApplied(TemplateKind, ImmArray[String], String)
+  PreviewReady(String, String, String)
+  ExportDone(String, String, String)
+  ExportConflicts(String, ImmArray[ConflictView], String)
+  HistoryLoaded(ImmArray[BatchView])
+  SyncStatus(Bool, String)
+  SyncCursorUpdated(Int64)
+  Notice(Bool, String)
+}

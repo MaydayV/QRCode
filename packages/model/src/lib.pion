@@ -515,3 +515,48 @@ pub fn build_serial_value(prefix : String, number : Int64, width : Int) -> Strin
   sb.write_string(num_str)
   sb.to_string()
 }
+
+/// Strict allowlist for batch identifiers (`^[A-Za-z0-9_-]{1,64}$`) to prevent
+/// path traversal and OS print argument/shell injection.
+pub fn is_safe_batch_id(raw : String) -> Bool {
+  let s = raw.trim()
+  let n = s.length()
+  if n == 0 || n > 64 {
+    return false
+  }
+  for i in 0..n {
+    let b = s.code_unit_at(i)
+    let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Sanitize an arbitrary string into a safe `^[A-Za-z0-9_-]{1,64}$` batch ID.
+pub fn sanitize_batch_id(raw : String, fallback : String) -> String {
+  let trimmed = raw.trim()
+  let buf : Array[Byte] = []
+  let max_len = 64
+  for i in 0..trimmed.length() {
+    if buf.length() >= max_len {
+      break
+    }
+    let b = trimmed.code_unit_at(i)
+    let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+    if ok {
+      buf.push(b.to_byte())
+    } else {
+      buf.push(95.to_byte())
+    }
+  }
+  if buf.length() == 0 {
+    return fallback
+  }
+  let out = Bytes::new(buf.length())
+  for i in 0..buf.length() {
+    out.write_u8(i, buf[i].to_int())
+  }
+  out.to_string()
+}

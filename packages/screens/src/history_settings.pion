@@ -1,0 +1,265 @@
+// History & One-Click Reprint tab + Print/Sync/Legacy-Migration Settings tab.
+
+import "desktop_tokens"
+import "desktop_ui"
+import "hostapi"
+import "model"
+import "ui"
+import "view"
+
+fn filter_kind_from_idx(idx : Int) -> Option[model::TemplateKind] {
+  match idx {
+    1 => Some(model::TemplateKind::Box)
+    2 => Some(model::TemplateKind::P2)
+    3 => Some(model::TemplateKind::Mini)
+    _ => None
+  }
+}
+
+#render_thread
+pub fn HistoryPage(parent : view::View, app : App) -> view::View {
+  parent.box(fn(root : view::View) -> Unit {
+    root.fill().padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).gap(gap_of(root, desktop_tokens::sp_12)).min_height(view::Live::Is(Some(0.0)))
+
+    desktop_ui::Card(root, padded=true, children=fn(bar : view::View) -> Unit {
+      bar.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(bar, desktop_tokens::sp_10))
+      desktop_ui::Segmented(
+        bar,
+        labels=fn() { ["全部", "BOX ID", "P2", "普通小标签"] },
+        selected=fn() { app.history_filter_idx.get() },
+        on_select=fn(i) {
+          app.history_filter_idx.set(i)
+          (app.send)(model::AppCmd::LoadHistory(filter_kind_from_idx(i), app.history_search.text().trim()))
+        },
+        label=fn() { "按模板筛选" },
+      )
+      bar.box(fn(sb : view::View) -> Unit {
+        sb.width(view::Live::Is(Some(240.0)))
+        let _ = desktop_ui::Input(
+          sb,
+          field=app.history_search,
+          placeholder=fn() { "搜索批次号 / 编码 / PN / 操作人" },
+          on_submit=fn(v) { (app.send)(model::AppCmd::LoadHistory(filter_kind_from_idx(app.history_filter_idx.untracked()), v.trim())) },
+        )
+      })
+      desktop_ui::Button(
+        bar,
+        label=fn() { "查询" },
+        kind=desktop_ui::ButtonKind::Secondary,
+        on_press=fn() {
+          (app.send)(model::AppCmd::LoadHistory(filter_kind_from_idx(app.history_filter_idx.untracked()), app.history_search.text().trim()))
+        },
+      )
+      let _ = desktop_ui::Button(
+        bar,
+        label=fn() { "拉取团队最新记录" },
+        kind=desktop_ui::ButtonKind::Outline,
+        disabled=fn() { !app.sync_enabled.get() },
+        on_press=fn() { (app.send)(model::AppCmd::SyncPullNow) },
+      )
+    })
+
+    let _ = desktop_ui::Card(root, padded=true, children=fn(list_card : view::View) -> Unit {
+      list_card.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0)))
+      let _ = desktop_ui::ScrollArea(list_card, axis=desktop_ui::ScrollAxis::ScrollY, children=fn(sc : view::View) -> Unit {
+        sc.gap(gap_of(sc, desktop_tokens::sp_8))
+        sc.show(fn() { app.history.get().length() == 0 }, fn(empty : view::View) -> Unit {
+          let _ = desktop_ui::Footnote(empty, text=fn() { "暂无历史批次记录。生成标签后会自动保存在本地并支持一键补打。" })
+        }, at_once=true)
+        sc.each_of(
+          fn() {
+            let items = app.history.get()
+            let ids : Array[String] = Array::with_capacity(items.length())
+            for i in 0..items.length() {
+              ids.push(items[i].batch_id)
+            }
+            ids
+          },
+          fn(row_v : view::View, bid : String) -> Unit {
+            let items = app.history.untracked()
+            let mut found : Option[model::BatchView] = None
+            for i in 0..items.length() {
+              if items[i].batch_id == bid {
+                found = Some(items[i])
+                break
+              }
+            }
+            let b = match found {
+              Some(v) => v
+              None => return
+            }
+            row_v.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Between)).gap(gap_of(row_v, desktop_tokens::sp_12)).padding(view::Live::Is((8.0, 8.0, 8.0, 8.0)))
+            row_v.box(fn(info : view::View) -> Unit {
+              info.gap(gap_of(info, desktop_tokens::sp_4))
+              let op_label = if b.operator_name.length() > 0 { "操作人：\{b.operator_name}" } else { "本地操作" }
+              let status_label = if b.status == "voided" { "【已作废】" } else { "" }
+              desktop_ui::Label(info, text=fn() { "\{status_label}[\{b.label_type}] 批次 \{b.batch_id} · 共 \{b.row_count} 张" }, weight=desktop_tokens::w_semibold)
+              let _ = desktop_ui::Footnote(info, text=fn() { "\{b.created_at} · \{op_label} · 同步：\{b.sync_state} · 范围：\{b.first_code} ~ \{b.last_code}" }, tabular=true)
+            })
+            let _ = row_v.box(fn(acts : view::View) -> Unit {
+              acts.row(view::Live::Is(true)).gap(gap_of(acts, desktop_tokens::sp_6))
+              desktop_ui::Button(
+                acts,
+                label=fn() { "热敏补打" },
+                size=desktop_ui::ButtonSize::S,
+                kind=desktop_ui::ButtonKind::Secondary,
+                on_press=fn() { (app.send)(model::AppCmd::ReprintBatch(bid, model::ExportFormat::ThermalPrint, "")) },
+              )
+              desktop_ui::Button(
+                acts,
+                label=fn() { "导出 A4" },
+                size=desktop_ui::ButtonSize::S,
+                kind=desktop_ui::ButtonKind::Outline,
+                on_press=fn() {
+                  ask_save_path(acts, "\{bid}-reprint-a4.pdf", fn(path) {
+                    (app.send)(model::AppCmd::ReprintBatch(bid, model::ExportFormat::A4Pdf, path))
+                  })
+                },
+              )
+              if b.status != "voided" {
+                let _ = desktop_ui::Button(
+                  acts,
+                  label=fn() { "作废释放" },
+                  size=desktop_ui::ButtonSize::S,
+                  kind=desktop_ui::ButtonKind::Outline,
+                  on_press=fn() {
+                    app.alerts.show(
+                      title=fn() { "确认作废该批次？" },
+                      message=fn() { "作废批次 \{bid} 后将保留审计记录，并释放其占用的防重号段。" },
+                      confirm_label=fn() { "确认作废" },
+                      on_confirm=fn() { (app.send)(model::AppCmd::VoidBatch(bid)) },
+                      destructive=true,
+                    )
+                  },
+                )
+              }
+            })
+          },
+        )
+      })
+    })
+  })
+}
+
+#render_thread
+fn rotation_options() -> Array[desktop_ui::SelectOption] {
+  [
+    desktop_ui::SelectOption::new("0", "0°（默认）"),
+    desktop_ui::SelectOption::new("90", "90°"),
+    desktop_ui::SelectOption::new("180", "180°"),
+    desktop_ui::SelectOption::new("270", "270°"),
+  ]
+}
+
+#render_thread
+pub fn SettingsPage(parent : view::View, app : App) -> view::View {
+  parent.box(fn(root : view::View) -> Unit {
+    root.fill().padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).min_height(view::Live::Is(Some(0.0)))
+    let _ = desktop_ui::ScrollArea(root, axis=desktop_ui::ScrollAxis::ScrollY, children=fn(sc : view::View) -> Unit {
+      sc.gap(gap_of(sc, desktop_tokens::sp_16))
+
+      // Card 1: Thermal & A4 Print Settings
+      desktop_ui::Card(sc, padded=true, children=fn(c1 : view::View) -> Unit {
+        c1.gap(gap_of(c1, desktop_tokens::sp_10))
+        desktop_ui::CardHeader(c1, title=fn() { "热敏打印与 A4 拼版校准" }, description=fn() { "热敏纸精确毫米出图：BOX 100×60mm / 60×100mm，P2 50×30mm，Mini 60×40mm" })
+
+        c1.box(fn(r : view::View) -> Unit {
+          r.row(view::Live::Is(true)).wraps(view::Live::Is(Some(12.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(r, desktop_tokens::sp_12))
+          desktop_ui::Checkbox(r, label=fn() { "BOX 热敏使用 100×60mm 横向出纸" }, checked=fn() { app.box_thermal_landscape.get() }, on_change=fn(v) { app.box_thermal_landscape.set(v) })
+          let _ = desktop_ui::Checkbox(r, label=fn() { "A4 拼版显示裁切参考框线" }, checked=fn() { app.a4_draw_grid.get() }, on_change=fn(v) { app.a4_draw_grid.set(v) })
+        })
+
+        c1.box(fn(r2 : view::View) -> Unit {
+          r2.row(view::Live::Is(true)).wraps(view::Live::Is(Some(12.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(r2, desktop_tokens::sp_12))
+          r2.box(fn(b : view::View) -> Unit {
+            b.width(view::Live::Is(Some(140.0)))
+            let _ = desktop_ui::Field(b, label=fn() { "水平偏移 X (mm)" }, children=fn(f : view::View) -> Unit {
+              let _ = desktop_ui::Input(f, field=app.offset_x_field, mono=true)
+            })
+          })
+          r2.box(fn(b : view::View) -> Unit {
+            b.width(view::Live::Is(Some(140.0)))
+            let _ = desktop_ui::Field(b, label=fn() { "垂直偏移 Y (mm)" }, children=fn(f : view::View) -> Unit {
+              let _ = desktop_ui::Input(f, field=app.offset_y_field, mono=true)
+            })
+          })
+          desktop_ui::Field(r2, label=fn() { "额外旋转角度" }, children=fn(f : view::View) -> Unit {
+            let _ = desktop_ui::NativeSelect(f, label=fn() { "旋转角度" }, options=rotation_options, value=fn() { Some(app.rotation_code.get()) }, on_change=fn(v) { app.rotation_code.set(v) })
+          })
+          let _ = r2.box(fn(b : view::View) -> Unit {
+            b.width(view::Live::Is(Some(220.0)))
+            let _ = desktop_ui::Field(b, label=fn() { "默认热敏打印机名（留空则弹出预览）" }, children=fn(f : view::View) -> Unit {
+              let _ = desktop_ui::Input(f, field=app.printer_field, placeholder=fn() { "如 Zebra_GK888t" })
+            })
+          })
+        })
+
+        let _ = desktop_ui::CardFooter(c1, children=fn(ft : view::View) -> Unit {
+          let _ = desktop_ui::Button(ft, label=fn() { "保存打印设置" }, kind=desktop_ui::ButtonKind::Accent, on_press=fn() { app.save_print_settings() })
+        })
+      })
+
+      // Card 2: Lightweight Cloud Sync (Cloudflare Workers + D1)
+      desktop_ui::Card(sc, padded=true, children=fn(c2 : view::View) -> Unit {
+        c2.gap(gap_of(c2, desktop_tokens::sp_10))
+        desktop_ui::CardHeader(c2, title=fn() { "多人防重与轻量记录同步（Cloudflare Workers + D1）" }, description=fn() { "仅同步轻量 JSON 编码与批次记录，不上传任何图片或 PDF" })
+
+        c2.box(fn(sw : view::View) -> Unit {
+          sw.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(sw, desktop_tokens::sp_8))
+          desktop_ui::Switch(sw, label=fn() { "启用团队同步" }, on=fn() { app.sync_enabled.get() }, on_change=fn(v) { app.sync_enabled.set(v) })
+          let _ = desktop_ui::Label(sw, text=fn() { "启用团队多人防重与记录同步" })
+        })
+
+        desktop_ui::Field(c2, label=fn() { "同步服务地址" }, children=fn(f : view::View) -> Unit {
+          let _ = desktop_ui::Input(f, field=app.sync_endpoint_field, placeholder=fn() { "https://box-label-sync.your-subdomain.workers.dev" }, mono=true)
+        })
+        c2.box(fn(row : view::View) -> Unit {
+          row.row(view::Live::Is(true)).gap(gap_of(row, desktop_tokens::sp_12))
+          row.box(fn(b : view::View) -> Unit {
+            b.grow(view::Live::Is(1.0))
+            let _ = desktop_ui::Field(b, label=fn() { "团队口令 (TEAM_TOKEN)" }, children=fn(f : view::View) -> Unit {
+              let _ = desktop_ui::Input(f, field=app.sync_token_field, placeholder=fn() { "输入管理员分配的团队口令" }, mono=true)
+            })
+          })
+          let _ = row.box(fn(b : view::View) -> Unit {
+            b.width(view::Live::Is(Some(220.0)))
+            let _ = desktop_ui::Field(b, label=fn() { "操作人姓名（用于冲突溯源）" }, children=fn(f : view::View) -> Unit {
+              let _ = desktop_ui::Input(f, field=app.sync_operator_field, placeholder=fn() { "例如：张三" })
+            })
+          })
+        })
+
+        let _ = desktop_ui::CardFooter(c2, children=fn(ft : view::View) -> Unit {
+          desktop_ui::Button(ft, label=fn() { "测试连接" }, kind=desktop_ui::ButtonKind::Outline, on_press=fn() {
+            let cfg = model::SyncConfig::{ ..app.current_sync_config(), enabled: true }
+            (app.send)(model::AppCmd::TestSync(cfg))
+          })
+          desktop_ui::Button(ft, label=fn() { "立即同步拉取" }, kind=desktop_ui::ButtonKind::Secondary, disabled=fn() { !app.sync_enabled.get() }, on_press=fn() {
+            (app.send)(model::AppCmd::SyncPullNow)
+          })
+          let _ = desktop_ui::Button(ft, label=fn() { "保存同步配置" }, kind=desktop_ui::ButtonKind::Accent, on_press=fn() {
+            (app.send)(model::AppCmd::SaveSyncConfig(app.current_sync_config()))
+          })
+        })
+      })
+
+      // Card 3: Legacy v1 label_history.db Migration
+      let _ = desktop_ui::Card(sc, padded=true, children=fn(c3 : view::View) -> Unit {
+        c3.gap(gap_of(c3, desktop_tokens::sp_10))
+        desktop_ui::CardHeader(c3, title=fn() { "旧版数据迁移（Python v1 label_history.db）" }, description=fn() { "可将旧版 Python 客户端的历史防重库无缝导入 v2，避免旧号段重复" })
+        let _ = desktop_ui::Button(
+          c3,
+          label=fn() { "选择旧版 label_history.db 并导入" },
+          kind=desktop_ui::ButtonKind::Outline,
+          on_press=fn() {
+            let _ = ui::pick(hostapi::PickKind::Files, by_path=true, on_got=fn(files : Array[hostapi::Picked]) {
+              if files.length() > 0 && files[0].src.length() > 0 {
+                (app.send)(model::AppCmd::MigrateLegacyDb(files[0].src))
+              }
+            })
+          },
+        )
+      })
+    })
+  })
+}

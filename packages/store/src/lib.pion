@@ -1,0 +1,1037 @@
+// Local SQLite ledger (pure-Pion sqlite), sequence allocator, batch reprint history,
+// legacy v1 label_history.db migrator, and persisted app settings.
+
+import "fs"
+import "json"
+import "model"
+import "sqlite"
+
+#derive(Json)
+pub struct ConflictInfo {
+  pub row : Int
+  pub code : String
+  pub reason : String
+  pub existing_batch_id : String
+  pub existing_operator : String
+  pub existing_created_at : String
+}
+
+#derive(Json)
+pub struct BatchSummary {
+  pub batch_id : String
+  pub label_type : String
+  pub source_mode : String
+  pub operator_name : String
+  pub vendor_code : String
+  pub date_code : String
+  pub msd_level : String
+  pub rohs_level : String
+  pub row_count : Int
+  pub status : String
+  pub sync_state : String
+  pub created_at : String
+  pub first_code : String
+  pub last_code : String
+}
+
+#derive(Json)
+pub struct StoredItem {
+  pub row_index : Int
+  pub full_code : String
+  pub payload_json : String
+  pub status : String
+}
+
+#derive(Json)
+pub struct CommitItemInput {
+  pub row_index : Int
+  pub full_code : String
+  pub payload_json : String
+}
+
+pub struct CommitRequest {
+  pub batch_id : String
+  pub kind : model::TemplateKind
+  pub source_mode : String
+  pub operator_name : String
+  pub vendor_code : String
+  pub date_code : String
+  pub msd_level : String
+  pub rohs_level : String
+  pub created_at : String
+  pub skip_conflicts : Bool
+  pub sync_state : String
+  pub items : Array[CommitItemInput]
+}
+
+pub struct CommitOutcome {
+  pub ok : Bool
+  pub batch_id : String
+  pub inserted : Int
+  pub conflicts : Array[ConflictInfo]
+}
+
+pub struct SequencePreview {
+  pub vendor_code : String
+  pub date_code : String
+  pub serial_prefix : String
+  pub serial_width : Int
+  pub last_number : Int64
+  pub next_number : Int64
+  pub codes : Array[String]
+}
+
+#derive(Json)
+pub struct SyncSettings {
+  pub enabled : Bool
+  pub endpoint : String
+  pub team_token : String
+  pub operator_name : String
+  pub last_cursor : Int64
+}
+
+pub fn SyncSettings::default() -> SyncSettings {
+  SyncSettings::{
+    enabled: false,
+    endpoint: "",
+    team_token: "",
+    operator_name: "",
+    last_cursor: 0L,
+  }
+}
+
+#derive(Json)
+pub struct PrintSettings {
+  pub box_thermal_landscape : Bool
+  pub offset_x_mm : Double
+  pub offset_y_mm : Double
+  pub rotation_deg : Int
+  pub a4_draw_grid : Bool
+  pub printer_name : String
+}
+
+pub fn PrintSettings::default() -> PrintSettings {
+  PrintSettings::{
+    box_thermal_landscape: true,
+    offset_x_mm: 0.0,
+    offset_y_mm: 0.0,
+    rotation_deg: 0,
+    a4_draw_grid: true,
+    printer_name: "",
+  }
+}
+
+pub struct Ledger {
+  db : sqlite::Db
+}
+
+let SCHEMA_SQL : String =
+"CREATE TABLE IF NOT EXISTS label_batches (\n" +
+"  batch_id TEXT PRIMARY KEY,\n" +
+"  label_type TEXT NOT NULL CHECK(label_type IN ('box','p2','mini')),\n" +
+"  source_mode TEXT NOT NULL CHECK(source_mode IN ('manual','rule')),\n" +
+"  operator_name TEXT NOT NULL DEFAULT '',\n" +
+"  vendor_code TEXT NOT NULL DEFAULT '',\n" +
+"  date_code TEXT NOT NULL DEFAULT '',\n" +
+"  msd_level TEXT NOT NULL DEFAULT '',\n" +
+"  rohs_level TEXT NOT NULL DEFAULT '',\n" +
+"  row_count INTEGER NOT NULL,\n" +
+"  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','voided')),\n" +
+"  sync_state TEXT NOT NULL DEFAULT 'local',\n" +
+"  created_at TEXT NOT NULL,\n" +
+"  voided_at TEXT,\n" +
+"  voided_by TEXT\n" +
+");\n" +
+"CREATE TABLE IF NOT EXISTS label_items (\n" +
+"  id INTEGER PRIMARY KEY AUTOINCREMENT,\n" +
+"  batch_id TEXT NOT NULL,\n" +
+"  row_index INTEGER NOT NULL,\n" +
+"  label_type TEXT NOT NULL CHECK(label_type IN ('box','p2','mini')),\n" +
+"  full_code TEXT NOT NULL,\n" +
+"  vendor_code TEXT NOT NULL DEFAULT '',\n" +
+"  date_code TEXT NOT NULL DEFAULT '',\n" +
+"  serial_prefix TEXT,\n" +
+"  serial_number INTEGER,\n" +
+"  serial_width INTEGER,\n" +
+"  payload_json TEXT NOT NULL DEFAULT '{}',\n" +
+"  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','voided')),\n" +
+"  created_at TEXT NOT NULL\n" +
+");\n" +
+"CREATE UNIQUE INDEX IF NOT EXISTS uq_active_label_code\n" +
+"  ON label_items(label_type, full_code)\n" +
+"  WHERE status = 'active' AND label_type IN ('box', 'p2');\n" +
+"CREATE UNIQUE INDEX IF NOT EXISTS uq_label_items_batch_row ON label_items(batch_id, row_index);\n" +
+"CREATE INDEX IF NOT EXISTS idx_label_items_batch ON label_items(batch_id, row_index);\n" +
+"CREATE INDEX IF NOT EXISTS idx_label_items_seq\n" +
+"  ON label_items(label_type, vendor_code, date_code, serial_prefix, serial_number);\n" +
+"CREATE TABLE IF NOT EXISTS app_settings (\n" +
+"  key TEXT PRIMARY KEY,\n" +
+"  value TEXT NOT NULL\n" +
+");"
+
+fn init_db(db : sqlite::Db) -> Result[Ledger, String] {
+  match db.exec_all(SCHEMA_SQL) {
+    Ok(_) => Ok(Ledger::{ db })
+    Err(e) => Err("初始化本地数据库结构失败: \{e.to_string()}")
+  }
+}
+
+pub fn Ledger::open(world : World, db_path : String) -> Result[Ledger, String] {
+  // Ensure parent directory exists
+  let mut slash = -1
+  for i in 0..db_path.length() {
+    let b = db_path.code_unit_at(i)
+    if b == 47 || b == 92 {
+      slash = i
+    }
+  }
+  if slash > 0 {
+    let dir = db_path.slice(0, slash)
+    match fs::create_dir_all(world, dir) {
+      Ok(_) => ()
+      Err(e) => return Err("创建数据目录失败: \{e.to_string()}")
+    }
+  }
+  let db = match sqlite::Db::open(world, db_path) {
+    Ok(d) => d
+    Err(e) => return Err("打开本地 SQLite 失败: \{e.to_string()}")
+  }
+  let _ = db.exec("PRAGMA busy_timeout=5000")
+  let _ = db.exec("PRAGMA journal_mode=WAL")
+  let _ = db.exec("PRAGMA synchronous=NORMAL")
+  init_db(db)
+}
+
+pub fn Ledger::open_in_memory() -> Result[Ledger, String] {
+  let db = match sqlite::Db::open_in_memory() {
+    Ok(d) => d
+    Err(e) => return Err("打开内存 SQLite 失败: \{e.to_string()}")
+  }
+  init_db(db)
+}
+
+pub fn Ledger::close(self : Ledger) -> Unit {
+  let _ = self.db.close()
+}
+
+pub fn Ledger::get_setting(self : Ledger, key : String) -> Option[String] {
+  let stmt = match self.db.prepare("SELECT value FROM app_settings WHERE key = ?1") {
+    Ok(s) => s
+    Err(_) => return None
+  }
+  let _ = stmt.bind_text(1, key)
+  let res = match stmt.step() {
+    Ok(sqlite::StepResult::Row) => {
+      match stmt.column_text(0) {
+        Ok(v) => Some(v)
+        Err(_) => None
+      }
+    }
+    _ => None
+  }
+  let _ = stmt.finalize()
+  res
+}
+
+pub fn Ledger::set_setting(self : Ledger, key : String, value : String) -> Result[Unit, String] {
+  let stmt = match self.db.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES(?1, ?2)") {
+    Ok(s) => s
+    Err(e) => return Err(e.to_string())
+  }
+  let _ = stmt.bind_text(1, key)
+  let _ = stmt.bind_text(2, value)
+  let step_res = stmt.step()
+  let _ = stmt.finalize()
+  match step_res {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.to_string())
+  }
+}
+
+pub fn Ledger::load_sync_settings(self : Ledger) -> SyncSettings {
+  match self.get_setting("sync_settings") {
+    Some(raw) => {
+      let decoded : Result[SyncSettings, json::DecodeError] = json::from_str(raw)
+      match decoded {
+        Ok(v) => v
+        Err(_) => SyncSettings::default()
+      }
+    }
+    None => SyncSettings::default()
+  }
+}
+
+pub fn Ledger::save_sync_settings(self : Ledger, cfg : SyncSettings) -> Result[Unit, String] {
+  self.set_setting("sync_settings", json::to_string(cfg))
+}
+
+pub fn Ledger::load_print_settings(self : Ledger) -> PrintSettings {
+  match self.get_setting("print_settings") {
+    Some(raw) => {
+      let decoded : Result[PrintSettings, json::DecodeError] = json::from_str(raw)
+      match decoded {
+        Ok(v) => v
+        Err(_) => PrintSettings::default()
+      }
+    }
+    None => PrintSettings::default()
+  }
+}
+
+pub fn Ledger::save_print_settings(self : Ledger, cfg : PrintSettings) -> Result[Unit, String] {
+  self.set_setting("print_settings", json::to_string(cfg))
+}
+
+fn strip_vendor_date(code : String, vendor : String, date : String) -> String {
+  let prefix = "\{vendor}\{date}"
+  if prefix.length() > 0 && code.starts_with(prefix) {
+    return code.slice(prefix.length(), code.length())
+  }
+  code
+}
+
+/// Check both intra-batch duplicates and active historical DB duplicates (chunked queries).
+pub fn Ledger::check_conflicts(
+  self : Ledger,
+  kind : model::TemplateKind,
+  codes : Array[String],
+) -> Result[Array[ConflictInfo], String] {
+  let conflicts : Array[ConflictInfo] = []
+  let ltype = kind.code()
+  if ltype == "mini" {
+    return Ok(conflicts)
+  }
+
+  let seen : Map[String, Int] = Map::new()
+  let unique_codes : Array[String] = []
+  for i in 0..codes.length() {
+    let c = codes[i].trim()
+    if c.length() == 0 {
+      continue
+    }
+    match seen.get(c) {
+      Some(first_row) => {
+        conflicts.push(ConflictInfo::{
+          row: i + 1,
+          code: c,
+          reason: "本批内与第 \{first_row} 行重复",
+          existing_batch_id: "",
+          existing_operator: "",
+          existing_created_at: "",
+        })
+      }
+      None => {
+        seen.set(c, i + 1)
+        unique_codes.push(c)
+      }
+    }
+  }
+
+  // Query active history in safe chunks of 100 bind params
+  let found : Map[String, (String, String, String)] = Map::new()
+  let chunk_size = 100
+  let sb = StringBuilder::new()
+  let mut start = 0
+  while start < unique_codes.length() {
+    let end = {
+      let e = start + chunk_size
+      if e < unique_codes.length() { e } else { unique_codes.length() }
+    }
+    let count = end - start
+    sb.reset()
+    sb.write_string("SELECT i.full_code, i.batch_id, COALESCE(b.operator_name, ''), i.created_at FROM label_items i LEFT JOIN label_batches b ON b.batch_id = i.batch_id WHERE i.label_type = ?1 AND i.status = 'active' AND i.full_code IN (")
+    for k in 0..count {
+      if k > 0 { sb.write_string(",") }
+      sb.write_string("?\{k + 2}")
+    }
+    sb.write_string(")")
+    let stmt = match self.db.prepare(sb.to_string()) {
+      Ok(s) => s
+      Err(e) => return Err("查重查询失败: \{e.to_string()}")
+    }
+    let _ = stmt.bind_text(1, ltype)
+    for k in 0..count {
+      let _ = stmt.bind_text(k + 2, unique_codes[start + k])
+    }
+    let mut loop_ok = true
+    while loop_ok {
+      match stmt.step() {
+        Ok(sqlite::StepResult::Row) => {
+          let fc = stmt.column_text(0).unwrap_or("")
+          let bid = stmt.column_text(1).unwrap_or("")
+          let op = stmt.column_text(2).unwrap_or("")
+          let cat = stmt.column_text(3).unwrap_or("")
+          found.set(fc, (bid, op, cat))
+        }
+        Ok(sqlite::StepResult::Done) => { loop_ok = false }
+        Err(e) => {
+          let _ = stmt.finalize()
+          return Err("查重读取失败: \{e.to_string()}")
+        }
+      }
+    }
+    let _ = stmt.finalize()
+    start = end
+  }
+
+  for i in 0..codes.length() {
+    let c = codes[i].trim()
+    match found.get(c) {
+      Some(hit) => {
+        let who = if hit.1.length() > 0 { "（操作人：\{hit.1}，时间：\{hit.2}）" } else { "（时间：\{hit.2}）" }
+        conflicts.push(ConflictInfo::{
+          row: i + 1,
+          code: c,
+          reason: "该编码已存在于历史批次 \{hit.0}\{who}",
+          existing_batch_id: hit.0,
+          existing_operator: hit.1,
+          existing_created_at: hit.2,
+        })
+      }
+      None => ()
+    }
+  }
+  Ok(conflicts)
+}
+
+/// Preview next sequence codes for rule mode (1:1 parity with v1 CodeRegistry::preview_sequence).
+pub fn Ledger::preview_sequence(
+  self : Ledger,
+  kind : model::TemplateKind,
+  vendor_code : String,
+  date_code : String,
+  seed_serial : String,
+  count : Int,
+  reset_to_new_chain : Bool,
+) -> Result[SequencePreview, String] {
+  let ltype = kind.code()
+  if ltype == "mini" {
+    return Err("普通小标签不使用流水号规则")
+  }
+  let vendor = vendor_code.trim()
+  let date = date_code.trim()
+  let seed = seed_serial.trim()
+  let total = if count < 1 { 1 } else { count }
+  if seed.length() == 0 {
+    return Err("请输入首个流水号（Seed Serial）")
+  }
+  let tail = model::parse_serial_tail(seed)?
+
+  let mut last_num = tail.number - 1L
+  if !reset_to_new_chain {
+    // Do not filter by serial_width so 9999 -> 10000 width rollovers continue cleanly.
+    let stmt = match self.db.prepare(
+      "SELECT MAX(serial_number) FROM label_items WHERE label_type = ?1 AND status = 'active' AND vendor_code = ?2 AND date_code = ?3 AND COALESCE(serial_prefix, '') = ?4 AND serial_number IS NOT NULL"
+    ) {
+      Ok(s) => s
+      Err(e) => return Err("查询流水水位失败: \{e.to_string()}")
+    }
+    let _ = stmt.bind_text(1, ltype)
+    let _ = stmt.bind_text(2, vendor)
+    let _ = stmt.bind_text(3, date)
+    let _ = stmt.bind_text(4, tail.prefix)
+    match stmt.step() {
+      Ok(sqlite::StepResult::Row) => {
+        match stmt.column_type(0) {
+          Ok(sqlite::ColumnType::Integer) => {
+            let max_v = stmt.column_int64(0).unwrap_or(last_num)
+            if max_v > last_num {
+              last_num = max_v
+            }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+    let _ = stmt.finalize()
+  }
+
+  let next_num = last_num + 1L
+  let codes : Array[String] = Array::with_capacity(total)
+  for i in 0..total {
+    let serial = model::build_serial_value(tail.prefix, next_num + i.to_int64(), tail.width)
+    codes.push("\{vendor}\{date}\{serial}")
+  }
+
+  Ok(SequencePreview::{
+    vendor_code: vendor,
+    date_code: date,
+    serial_prefix: tail.prefix,
+    serial_width: tail.width,
+    last_number: last_num,
+    next_number: next_num,
+    codes,
+  })
+}
+
+/// Atomically commit a validated batch and its full row payloads into local SQLite.
+/// Strict idempotency on `batch_id`: returns existing success ONLY when the existing batch
+/// is active, has the same template, and has identical items; rejects collisions/voided reuse.
+pub fn Ledger::commit_batch(self : Ledger, req : CommitRequest) -> Result[CommitOutcome, String] {
+  let batch_id = req.batch_id.trim()
+  if !model::is_safe_batch_id(batch_id) {
+    return Err("batch_id 无效（必须为 1..64 位字母/数字/下划线/连字符）")
+  }
+  if req.items.length() == 0 {
+    return Err("提交批次不能为空")
+  }
+  let ltype = req.kind.code()
+  for i in 0..req.items.length() {
+    if req.items[i].full_code.trim().length() == 0 {
+      return Err("第 \{i + 1} 行编码不能为空")
+    }
+  }
+
+  let insert_verb = if req.skip_conflicts { "INSERT OR IGNORE" } else { "INSERT" }
+  let outcome_ref : Array[CommitOutcome] = []
+  let tx_res = self.db.transaction_err(
+    fn(db : sqlite::Db) -> Result[Unit, String] {
+      // 1. Strict in-transaction idempotency check
+      let exists_stmt = match db.prepare("SELECT label_type, row_count, status FROM label_batches WHERE batch_id = ?1") {
+        Ok(s) => s
+        Err(e) => return Err(e.to_string())
+      }
+      let _ = exists_stmt.bind_text(1, batch_id)
+      let existing_batch : Option[(String, Int, String)] = match exists_stmt.step() {
+        Ok(sqlite::StepResult::Row) =>
+        Some((
+          exists_stmt.column_text(0).unwrap_or(""),
+          exists_stmt.column_int64(1).unwrap_or(0L).to_int(),
+          exists_stmt.column_text(2).unwrap_or(""),
+        ))
+        _ => None
+      }
+      let _ = exists_stmt.finalize()
+      match existing_batch {
+        Some((ex_type, ex_rc, ex_status)) => {
+          if ex_status != "active" || ex_type != ltype {
+            return Err("batch_id 冲突：批次 \{batch_id} 已存在且状态或模板不一致")
+          }
+          // Verify exact items match before claiming idempotent success
+          let existing_items = self.get_batch_items(batch_id)?
+          if existing_items.length() != req.items.length() {
+            return Err("batch_id 冲突：批次 \{batch_id} 已存在且条目数不一致")
+          }
+          for i in 0..req.items.length() {
+            let a = existing_items[i]
+            let b = req.items[i]
+            if a.row_index != b.row_index || a.full_code != b.full_code.trim() || a.payload_json != b.payload_json {
+              return Err("batch_id 冲突：批次 \{batch_id} 已存在且明细内容不一致")
+            }
+          }
+          outcome_ref.push(CommitOutcome::{ ok: true, batch_id, inserted: ex_rc, conflicts: [] })
+          return Ok(())
+        }
+        None => ()
+      }
+
+      // 2. In-transaction conflict check (eliminates TOCTOU race)
+      if !req.skip_conflicts && ltype != "mini" {
+        let codes : Array[String] = Array::with_capacity(req.items.length())
+        for i in 0..req.items.length() {
+          codes.push(req.items[i].full_code)
+        }
+        let conflicts = self.check_conflicts(req.kind, codes)?
+        if conflicts.length() > 0 {
+          outcome_ref.push(CommitOutcome::{ ok: false, batch_id, inserted: 0, conflicts })
+          return Ok(())
+        }
+      }
+
+      let bstmt = match db.prepare(
+        "INSERT INTO label_batches(batch_id, label_type, source_mode, operator_name, vendor_code, date_code, msd_level, rohs_level, row_count, status, sync_state, created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'active',?10,?11)"
+      ) {
+        Ok(s) => s
+        Err(e) => return Err(e.to_string())
+      }
+      let _ = bstmt.bind_text(1, batch_id)
+      let _ = bstmt.bind_text(2, ltype)
+      let _ = bstmt.bind_text(3, req.source_mode)
+      let _ = bstmt.bind_text(4, req.operator_name)
+      let _ = bstmt.bind_text(5, req.vendor_code)
+      let _ = bstmt.bind_text(6, req.date_code)
+      let _ = bstmt.bind_text(7, req.msd_level)
+      let _ = bstmt.bind_text(8, req.rohs_level)
+      let _ = bstmt.bind_int64(9, req.items.length().to_int64())
+      let _ = bstmt.bind_text(10, req.sync_state)
+      let _ = bstmt.bind_text(11, req.created_at)
+      let bres = bstmt.step()
+      let _ = bstmt.finalize()
+      match bres {
+        Ok(_) => ()
+        Err(e) => return Err("写入批次头失败: \{e.to_string()}")
+      }
+
+      let istmt = match db.prepare(
+        "\{insert_verb} INTO label_items(batch_id, row_index, label_type, full_code, vendor_code, date_code, serial_prefix, serial_number, serial_width, payload_json, status, created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'active',?11)"
+      ) {
+        Ok(s) => s
+        Err(e) => return Err(e.to_string())
+      }
+      let mut count_ins = 0
+      for i in 0..req.items.length() {
+        let item = req.items[i]
+        let _ = istmt.reset()
+        let _ = istmt.clear_bindings()
+        let _ = istmt.bind_text(1, batch_id)
+        let _ = istmt.bind_int64(2, item.row_index.to_int64())
+        let _ = istmt.bind_text(3, ltype)
+        let _ = istmt.bind_text(4, item.full_code.trim())
+        let _ = istmt.bind_text(5, req.vendor_code)
+        let _ = istmt.bind_text(6, req.date_code)
+        let tail_target = strip_vendor_date(item.full_code.trim(), req.vendor_code, req.date_code)
+        match model::parse_serial_tail(tail_target) {
+          Ok(t) => {
+            let _ = istmt.bind_text(7, t.prefix)
+            let _ = istmt.bind_int64(8, t.number)
+            let _ = istmt.bind_int64(9, t.width.to_int64())
+          }
+          Err(_) => {
+            let _ = istmt.bind_null(7)
+            let _ = istmt.bind_null(8)
+            let _ = istmt.bind_null(9)
+          }
+        }
+        let _ = istmt.bind_text(10, item.payload_json)
+        let _ = istmt.bind_text(11, req.created_at)
+        match istmt.step() {
+          Ok(_) => {
+            count_ins += db.changes().unwrap_or(0L).to_int()
+          }
+          Err(e) => {
+            let _ = istmt.finalize()
+            return Err("写入编码明细失败（可能存在重复编码）: \{e.to_string()}")
+          }
+        }
+      }
+      let _ = istmt.finalize()
+
+      if req.skip_conflicts {
+        if count_ins == 0 {
+          let del = match db.prepare("DELETE FROM label_batches WHERE batch_id = ?1") {
+            Ok(s) => s
+            Err(e) => return Err(e.to_string())
+          }
+          let _ = del.bind_text(1, batch_id)
+          let _ = del.step()
+          let _ = del.finalize()
+        } else if count_ins != req.items.length() {
+          let upd = match db.prepare("UPDATE label_batches SET row_count = ?1 WHERE batch_id = ?2") {
+            Ok(s) => s
+            Err(e) => return Err(e.to_string())
+          }
+          let _ = upd.bind_int64(1, count_ins.to_int64())
+          let _ = upd.bind_text(2, batch_id)
+          let _ = upd.step()
+          let _ = upd.finalize()
+        }
+      }
+
+      outcome_ref.push(CommitOutcome::{ ok: true, batch_id, inserted: count_ins, conflicts: [] })
+      Ok(())
+    },
+    fn(e : sqlite::SqliteError) -> String { e.to_string() },
+  )
+  match tx_res {
+    Ok(_) => Ok(outcome_ref[0])
+    Err(e) => Err(e)
+  }
+}
+
+/// Void a batch (audit-safe soft delete that releases active unique locks).
+pub fn Ledger::void_batch(
+  self : Ledger,
+  batch_id : String,
+  operator_name : String,
+  voided_at : String,
+) -> Result[Int, String] {
+  let affected = [0]
+  let res = self.db.transaction_err(
+    fn(db : sqlite::Db) -> Result[Unit, String] {
+      let s1 = match db.prepare("UPDATE label_batches SET status = 'voided', voided_at = ?1, voided_by = ?2 WHERE batch_id = ?3 AND status = 'active'") {
+        Ok(s) => s
+        Err(e) => return Err(e.to_string())
+      }
+      let _ = s1.bind_text(1, voided_at)
+      let _ = s1.bind_text(2, operator_name)
+      let _ = s1.bind_text(3, batch_id)
+      let r1 = s1.step()
+      let _ = s1.finalize()
+      match r1 {
+        Ok(_) => ()
+        Err(e) => return Err(e.to_string())
+      }
+      let s2 = match db.prepare("UPDATE label_items SET status = 'voided' WHERE batch_id = ?1 AND status = 'active'") {
+        Ok(s) => s
+        Err(e) => return Err(e.to_string())
+      }
+      let _ = s2.bind_text(1, batch_id)
+      let r2 = s2.step()
+      let _ = s2.finalize()
+      match r2 {
+        Ok(_) => {
+          affected[0] = db.changes().unwrap_or(0L).to_int()
+          Ok(())
+        }
+        Err(e) => Err(e.to_string())
+      }
+    },
+    fn(e : sqlite::SqliteError) -> String { e.to_string() },
+  )
+  match res {
+    Ok(_) => Ok(affected[0])
+    Err(e) => Err(e)
+  }
+}
+
+pub fn Ledger::list_batches(
+  self : Ledger,
+  kind_filter : Option[model::TemplateKind],
+  keyword : String,
+  limit : Int,
+) -> Result[Array[BatchSummary], String] {
+  let safe_limit = if limit < 1 { 50 } else if limit > 500 { 500 } else { limit }
+  let kw = keyword.trim()
+  let has_kw = kw.length() > 0
+  let like_kw = "%\{kw}%"
+  let sql = match kind_filter {
+    Some(_) =>
+    if has_kw {
+      "SELECT b.batch_id, b.label_type, b.source_mode, b.operator_name, b.vendor_code, b.date_code, b.msd_level, b.rohs_level, b.row_count, b.status, b.sync_state, b.created_at, COALESCE(MIN(i.full_code), ''), COALESCE(MAX(i.full_code), '') FROM label_batches b LEFT JOIN label_items i ON i.batch_id = b.batch_id WHERE b.label_type = ?1 AND (b.batch_id LIKE ?2 OR b.operator_name LIKE ?2 OR EXISTS(SELECT 1 FROM label_items li WHERE li.batch_id = b.batch_id AND (li.full_code LIKE ?2 OR li.payload_json LIKE ?2))) GROUP BY b.batch_id ORDER BY b.created_at DESC LIMIT ?3"
+    } else {
+      "SELECT b.batch_id, b.label_type, b.source_mode, b.operator_name, b.vendor_code, b.date_code, b.msd_level, b.rohs_level, b.row_count, b.status, b.sync_state, b.created_at, COALESCE(MIN(i.full_code), ''), COALESCE(MAX(i.full_code), '') FROM label_batches b LEFT JOIN label_items i ON i.batch_id = b.batch_id WHERE b.label_type = ?1 GROUP BY b.batch_id ORDER BY b.created_at DESC LIMIT ?2"
+    }
+    None =>
+    if has_kw {
+      "SELECT b.batch_id, b.label_type, b.source_mode, b.operator_name, b.vendor_code, b.date_code, b.msd_level, b.rohs_level, b.row_count, b.status, b.sync_state, b.created_at, COALESCE(MIN(i.full_code), ''), COALESCE(MAX(i.full_code), '') FROM label_batches b LEFT JOIN label_items i ON i.batch_id = b.batch_id WHERE (b.batch_id LIKE ?1 OR b.operator_name LIKE ?1 OR EXISTS(SELECT 1 FROM label_items li WHERE li.batch_id = b.batch_id AND (li.full_code LIKE ?1 OR li.payload_json LIKE ?1))) GROUP BY b.batch_id ORDER BY b.created_at DESC LIMIT ?2"
+    } else {
+      "SELECT b.batch_id, b.label_type, b.source_mode, b.operator_name, b.vendor_code, b.date_code, b.msd_level, b.rohs_level, b.row_count, b.status, b.sync_state, b.created_at, COALESCE(MIN(i.full_code), ''), COALESCE(MAX(i.full_code), '') FROM label_batches b LEFT JOIN label_items i ON i.batch_id = b.batch_id GROUP BY b.batch_id ORDER BY b.created_at DESC LIMIT ?1"
+    }
+  }
+  let stmt = match self.db.prepare(sql) {
+    Ok(s) => s
+    Err(e) => return Err("查询批次列表失败: \{e.to_string()}")
+  }
+  match kind_filter {
+    Some(k) => {
+      let _ = stmt.bind_text(1, k.code())
+      if has_kw {
+        let _ = stmt.bind_text(2, like_kw)
+        let _ = stmt.bind_int64(3, safe_limit.to_int64())
+      } else {
+        let _ = stmt.bind_int64(2, safe_limit.to_int64())
+      }
+    }
+    None => {
+      if has_kw {
+        let _ = stmt.bind_text(1, like_kw)
+        let _ = stmt.bind_int64(2, safe_limit.to_int64())
+      } else {
+        let _ = stmt.bind_int64(1, safe_limit.to_int64())
+      }
+    }
+  }
+  let out : Array[BatchSummary] = []
+  let mut running = true
+  while running {
+    match stmt.step() {
+      Ok(sqlite::StepResult::Row) => {
+        out.push(BatchSummary::{
+          batch_id: stmt.column_text(0).unwrap_or(""),
+          label_type: stmt.column_text(1).unwrap_or(""),
+          source_mode: stmt.column_text(2).unwrap_or(""),
+          operator_name: stmt.column_text(3).unwrap_or(""),
+          vendor_code: stmt.column_text(4).unwrap_or(""),
+          date_code: stmt.column_text(5).unwrap_or(""),
+          msd_level: stmt.column_text(6).unwrap_or(""),
+          rohs_level: stmt.column_text(7).unwrap_or(""),
+          row_count: stmt.column_int64(8).unwrap_or(0L).to_int(),
+          status: stmt.column_text(9).unwrap_or("active"),
+          sync_state: stmt.column_text(10).unwrap_or("local"),
+          created_at: stmt.column_text(11).unwrap_or(""),
+          first_code: stmt.column_text(12).unwrap_or(""),
+          last_code: stmt.column_text(13).unwrap_or(""),
+        })
+      }
+      Ok(sqlite::StepResult::Done) => { running = false }
+      Err(e) => {
+        let _ = stmt.finalize()
+        return Err("读取批次列表失败: \{e.to_string()}")
+      }
+    }
+  }
+  let _ = stmt.finalize()
+  Ok(out)
+}
+
+pub fn Ledger::get_batch(self : Ledger, batch_id : String) -> Result[Option[BatchSummary], String] {
+  let stmt = match self.db.prepare(
+    "SELECT b.batch_id, b.label_type, b.source_mode, b.operator_name, b.vendor_code, b.date_code, b.msd_level, b.rohs_level, b.row_count, b.status, b.sync_state, b.created_at, COALESCE(MIN(i.full_code), ''), COALESCE(MAX(i.full_code), '') FROM label_batches b LEFT JOIN label_items i ON i.batch_id = b.batch_id WHERE b.batch_id = ?1 GROUP BY b.batch_id"
+  ) {
+    Ok(s) => s
+    Err(e) => return Err("查询批次失败: \{e.to_string()}")
+  }
+  let _ = stmt.bind_text(1, batch_id)
+  let res = match stmt.step() {
+    Ok(sqlite::StepResult::Row) =>
+    Ok(Some(BatchSummary::{
+      batch_id: stmt.column_text(0).unwrap_or(""),
+      label_type: stmt.column_text(1).unwrap_or(""),
+      source_mode: stmt.column_text(2).unwrap_or(""),
+      operator_name: stmt.column_text(3).unwrap_or(""),
+      vendor_code: stmt.column_text(4).unwrap_or(""),
+      date_code: stmt.column_text(5).unwrap_or(""),
+      msd_level: stmt.column_text(6).unwrap_or(""),
+      rohs_level: stmt.column_text(7).unwrap_or(""),
+      row_count: stmt.column_int64(8).unwrap_or(0L).to_int(),
+      status: stmt.column_text(9).unwrap_or("active"),
+      sync_state: stmt.column_text(10).unwrap_or("local"),
+      created_at: stmt.column_text(11).unwrap_or(""),
+      first_code: stmt.column_text(12).unwrap_or(""),
+      last_code: stmt.column_text(13).unwrap_or(""),
+    }))
+    Ok(sqlite::StepResult::Done) => Ok(None)
+    Err(e) => Err("读取批次失败: \{e.to_string()}")
+  }
+  let _ = stmt.finalize()
+  res
+}
+
+pub fn Ledger::get_batch_items(self : Ledger, batch_id : String) -> Result[Array[StoredItem], String] {
+  let stmt = match self.db.prepare("SELECT row_index, full_code, payload_json, status FROM label_items WHERE batch_id = ?1 ORDER BY row_index ASC") {
+    Ok(s) => s
+    Err(e) => return Err(e.to_string())
+  }
+  let _ = stmt.bind_text(1, batch_id)
+  let out : Array[StoredItem] = []
+  let mut running = true
+  while running {
+    match stmt.step() {
+      Ok(sqlite::StepResult::Row) => {
+        out.push(StoredItem::{
+          row_index: stmt.column_int64(0).unwrap_or(0L).to_int(),
+          full_code: stmt.column_text(1).unwrap_or(""),
+          payload_json: stmt.column_text(2).unwrap_or("{}"),
+          status: stmt.column_text(3).unwrap_or("active"),
+        })
+      }
+      Ok(sqlite::StepResult::Done) => { running = false }
+      Err(e) => {
+        let _ = stmt.finalize()
+        return Err(e.to_string())
+      }
+    }
+  }
+  let _ = stmt.finalize()
+  Ok(out)
+}
+
+fn normalize_legacy_label_type(raw : String) -> String {
+  let s = raw.trim()
+  let lower = if s == "P2" || s == "p2" {
+    "p2"
+  } else if s == "MINI" || s == "Mini" || s == "mini" {
+    "mini"
+  } else {
+    "box"
+  }
+  lower
+}
+
+fn normalize_legacy_source_mode(raw : String) -> String {
+  let s = raw.trim()
+  if s == "rule" || s == "RULE" { "rule" } else { "manual" }
+}
+
+/// Migrate historical codes from a legacy v1 Python `label_history.db` (`code_registry` table).
+/// Strictly idempotent: skips any `legacy-*` batch already present in `label_batches` regardless of status
+/// (never resurrects voided batches and never duplicates `mini` items).
+pub fn Ledger::migrate_legacy_v1_db(self : Ledger, world : World, legacy_path : String) -> Result[Int, String] {
+  let legacy = match sqlite::Db::open(world, legacy_path) {
+    Ok(d) => d
+    Err(e) => return Err("无法打开旧版数据库 \{legacy_path}: \{e.to_string()}")
+  }
+  let q = match legacy.prepare(
+    "SELECT COALESCE(label_type, 'box'), COALESCE(full_code, ''), COALESCE(vendor_code, ''), COALESCE(date_code, ''), COALESCE(serial_prefix, ''), serial_number, serial_width, COALESCE(source_mode, 'manual'), COALESCE(batch_id, ''), COALESCE(created_at, '') FROM code_registry ORDER BY id ASC"
+  ) {
+    Ok(s) => s
+    Err(e) => {
+      let _ = legacy.close()
+      return Err("旧版数据库不含 code_registry 表: \{e.to_string()}")
+    }
+  }
+
+  let rows : Array[(String, String, String, String, String, Option[Int64], Option[Int64], String, String, String)] = []
+  let mut running = true
+  let mut seq_fallback = 0
+  while running {
+    match q.step() {
+      Ok(sqlite::StepResult::Row) => {
+        seq_fallback += 1
+        let ltype = normalize_legacy_label_type(q.column_text(0).unwrap_or("box"))
+        let full_code = q.column_text(1).unwrap_or("").trim()
+        let vendor = q.column_text(2).unwrap_or("").trim()
+        let date = q.column_text(3).unwrap_or("").trim()
+        let sprefix = q.column_text(4).unwrap_or("")
+        let snum = match q.column_type(5) {
+          Ok(sqlite::ColumnType::Integer) => Some(q.column_int64(5).unwrap_or(0L))
+          _ => None
+        }
+        let swidth = match q.column_type(6) {
+          Ok(sqlite::ColumnType::Integer) => Some(q.column_int64(6).unwrap_or(0L))
+          _ => None
+        }
+        let smode = normalize_legacy_source_mode(q.column_text(7).unwrap_or("manual"))
+        let raw_bid = q.column_text(8).unwrap_or("").trim()
+        let cat = q.column_text(9).unwrap_or("")
+        if full_code.length() > 0 {
+          let safe_bid = if raw_bid.length() > 0 {
+            model::sanitize_batch_id("legacy-\{raw_bid}", "legacy-row-\{seq_fallback}")
+          } else {
+            model::sanitize_batch_id("legacy-empty-\{ltype}-\{seq_fallback}", "legacy-empty-\{seq_fallback}")
+          }
+          rows.push((ltype, full_code, vendor, date, sprefix, snum, swidth, smode, safe_bid, cat))
+        }
+      }
+      Ok(sqlite::StepResult::Done) => { running = false }
+      Err(e) => {
+        let _ = q.finalize()
+        let _ = legacy.close()
+        return Err("读取旧版记录失败: \{e.to_string()}")
+      }
+    }
+  }
+  let _ = q.finalize()
+  let _ = legacy.close()
+
+  if rows.length() == 0 {
+    return Ok(0)
+  }
+
+  let imported = [0]
+  let batch_counts : Map[String, Int] = Map::new()
+  let skip_batches : Map[String, Bool] = Map::new()
+  let tx_res = self.db.transaction_err(
+    fn(db : sqlite::Db) -> Result[Unit, String] {
+      let check_stmt = match db.prepare("SELECT 1 FROM label_batches WHERE batch_id = ?1") {
+        Ok(s) => s
+        Err(e) => return Err(e.to_string())
+      }
+      let bstmt = match db.prepare(
+        "INSERT INTO label_batches(batch_id, label_type, source_mode, operator_name, vendor_code, date_code, msd_level, rohs_level, row_count, status, sync_state, created_at) VALUES(?1,?2,?3,'legacy-v1',?4,?5,'','',?6,'active','legacy',?7)"
+      ) {
+        Ok(s) => s
+        Err(e) => {
+          let _ = check_stmt.finalize()
+          return Err(e.to_string())
+        }
+      }
+      let istmt = match db.prepare(
+        "INSERT OR IGNORE INTO label_items(batch_id, row_index, label_type, full_code, vendor_code, date_code, serial_prefix, serial_number, serial_width, payload_json, status, created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'{}','active',?10)"
+      ) {
+        Ok(s) => s
+        Err(e) => {
+          let _ = bstmt.finalize()
+          let _ = check_stmt.finalize()
+          return Err(e.to_string())
+        }
+      }
+
+      for i in 0..rows.length() {
+        let r = rows[i]
+        let bid = r.8
+        let ridx = batch_counts.get(bid).unwrap_or(0)
+        if ridx == 0 {
+          // Check whether this legacy batch already exists (active OR voided) -> skip entire batch
+          let _ = check_stmt.reset()
+          let _ = check_stmt.clear_bindings()
+          let _ = check_stmt.bind_text(1, bid)
+          let already_exists = match check_stmt.step() {
+            Ok(sqlite::StepResult::Row) => true
+            Ok(sqlite::StepResult::Done) => false
+            Err(e) => {
+              let _ = istmt.finalize()
+              let _ = bstmt.finalize()
+              let _ = check_stmt.finalize()
+              return Err("检查迁移批次失败: \{e.to_string()}")
+            }
+          }
+          if already_exists {
+            skip_batches.set(bid, true)
+            batch_counts.set(bid, 1)
+            continue
+          }
+          let _ = bstmt.reset()
+          let _ = bstmt.clear_bindings()
+          let _ = bstmt.bind_text(1, bid)
+          let _ = bstmt.bind_text(2, r.0)
+          let _ = bstmt.bind_text(3, r.7)
+          let _ = bstmt.bind_text(4, r.2)
+          let _ = bstmt.bind_text(5, r.3)
+          let _ = bstmt.bind_int64(6, 1L)
+          let _ = bstmt.bind_text(7, r.9)
+          match bstmt.step() {
+            Ok(_) => ()
+            Err(e) => {
+              let _ = istmt.finalize()
+              let _ = bstmt.finalize()
+              let _ = check_stmt.finalize()
+              return Err("写入迁移批次头失败: \{e.to_string()}")
+            }
+          }
+        } else if skip_batches.get(bid).unwrap_or(false) {
+          continue
+        }
+        batch_counts.set(bid, ridx + 1)
+
+        let _ = istmt.reset()
+        let _ = istmt.clear_bindings()
+        let _ = istmt.bind_text(1, bid)
+        let _ = istmt.bind_int64(2, ridx.to_int64())
+        let _ = istmt.bind_text(3, r.0)
+        let _ = istmt.bind_text(4, r.1)
+        let _ = istmt.bind_text(5, r.2)
+        let _ = istmt.bind_text(6, r.3)
+        let _ = istmt.bind_text(7, r.4)
+        match r.5 {
+          Some(n) => { let _ = istmt.bind_int64(8, n) }
+          None => { let _ = istmt.bind_null(8) }
+        }
+        match r.6 {
+          Some(w) => { let _ = istmt.bind_int64(9, w) }
+          None => { let _ = istmt.bind_null(9) }
+        }
+        let _ = istmt.bind_text(10, r.9)
+        match istmt.step() {
+          Ok(_) => {
+            imported[0] += db.changes().unwrap_or(0L).to_int()
+          }
+          Err(e) => {
+            let _ = istmt.finalize()
+            let _ = bstmt.finalize()
+            let _ = check_stmt.finalize()
+            return Err("迁移旧版记录失败: \{e.to_string()}")
+          }
+        }
+      }
+      let _ = istmt.finalize()
+      let _ = bstmt.finalize()
+      let _ = check_stmt.finalize()
+
+      // Fix migrated batch row_counts
+      let ustmt = match db.prepare("UPDATE label_batches SET row_count = (SELECT COUNT(*) FROM label_items WHERE label_items.batch_id = label_batches.batch_id) WHERE sync_state = 'legacy'") {
+        Ok(s) => s
+        Err(e) => return Err(e.to_string())
+      }
+      let _ = ustmt.step()
+      let _ = ustmt.finalize()
+      Ok(())
+    },
+    fn(e : sqlite::SqliteError) -> String { e.to_string() },
+  )
+  match tx_res {
+    Ok(_) => Ok(imported[0])
+    Err(e) => Err(e)
+  }
+}

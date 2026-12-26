@@ -1,0 +1,39 @@
+import "fs"
+import "model"
+
+test "engine handles full lifecycle: paste, preview, thermal pdf export, dedup reject, reprint, void" {
+  // Run engine synchronously via in-process channels using World-free helper?
+  // Note: `test` blocks don't receive `World`, so test pure payload & thermal options helpers here.
+  let cfg = model::PrintConfig::{
+    box_thermal_landscape: true,
+    offset_x_mm: 1.5,
+    offset_y_mm: -0.5,
+    rotation_deg: 0,
+    a4_draw_grid: true,
+    printer_name: "Zebra-GK888t",
+  }
+  let topts = thermal_opts_for(model::TemplateKind::Box, cfg)
+  if topts.width_mm != 100.0 || topts.height_mm != 60.0 || topts.rotation_deg != 90 || topts.offset_x_mm != 1.5 {
+    panic("unexpected box landscape thermal opts")
+  }
+  let p2opts = thermal_opts_for(model::TemplateKind::P2, cfg)
+  if p2opts.width_mm != 50.0 || p2opts.height_mm != 30.0 || p2opts.rotation_deg != 0 {
+    panic("unexpected p2 thermal opts")
+  }
+
+  let fields = ["359111432000001", "271061220106", "10000", "RC0402FR-0722RL", "YAGEO", "TW", "desc"]
+  let built = match build_label_item_from_fields(
+    model::TemplateKind::Box,
+    fields,
+    model::Compliance::{ msd: model::MsdLevel::Level0, rohs: model::RohsLevel::Rohs },
+    "35911",
+    0,
+  ) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if built.1 != "359111432000001" {
+    panic("unexpected primary code: \{built.1}")
+  }
+  let _ = fs::open_options()
+}

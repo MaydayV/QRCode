@@ -1,0 +1,116 @@
+import "model"
+import "zip"
+
+test "sample CSV roundtrips cleanly for all three templates" {
+  let kinds = [model::TemplateKind::Box, model::TemplateKind::P2, model::TemplateKind::Mini]
+  for i in 0..kinds.length() {
+    let k = kinds[i]
+    let csv_bytes = build_sample_csv(k)
+    let parsed = match parse_csv_bytes(k, csv_bytes) {
+      Ok(t) => t
+      Err(e) => panic("CSV roundtrip failed for \{k.code()}: \{e}")
+    }
+    if parsed.rows.length() != 1 {
+      panic("expected 1 sample row, got \{parsed.rows.length()}")
+    }
+    if parsed.rows[0].length() != expected_headers(k).length() {
+      panic("column count mismatch")
+    }
+  }
+}
+
+test "clipboard TSV paste works both with and without header row" {
+  let tsv_no_hdr = "271061220106\t4000\tRC0402FR-0722RL\n271061220107\t8000\tRC0402FR-0710KL\n"
+  let t1 = match parse_clipboard_paste(model::TemplateKind::Mini, tsv_no_hdr) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if t1.rows.length() != 2 || t1.rows[1][0] != "271061220107" || t1.rows[1][1] != "8000" {
+    panic("unexpected TSV rows without header")
+  }
+
+  let tsv_with_hdr = "PN\tQTY\tMPN (QVL)\r\n271061220106\t4000\tRC0402FR-0722RL\r\n"
+  let t2 = match parse_clipboard_paste(model::TemplateKind::Mini, tsv_with_hdr) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if t2.rows.length() != 1 || t2.rows[0][2] != "RC0402FR-0722RL" {
+    panic("header should have been stripped")
+  }
+}
+
+test "pure-Pion XLSX parser decodes shared strings, numbers, and sparse columns" {
+  let chunks : Array[Bytes] = []
+  let mut total = 0
+  let w = zip::ZipStreamWriter::new(fn(c : Bytes) -> Result[Unit, String] {
+    chunks.push(c)
+    total += c.length()
+    Ok(())
+  })
+  let shared = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><si><t>PN</t></si><si><t>QTY</t></si><si><t>MPN (QVL)</t></si><si><t>271061220106</t></si><si><t>RC0402FR-0722RL</t></si></sst>"
+  let sheet = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\" t=\"s\"><v>3</v></c><c r=\"B2\"><v>4000.0</v></c><c r=\"C2\" t=\"s\"><v>4</v></c></row></sheetData></worksheet>"
+  let _ = w.add_file("xl/sharedStrings.xml", shared.to_bytes())
+  let _ = w.add_file("xl/worksheets/sheet1.xml", sheet.to_bytes())
+  let _ = w.finish()
+  let xlsx = Bytes::new(total)
+  let mut off = 0
+  for i in 0..chunks.length() {
+    chunks[i].blit_to(xlsx, 0, off, chunks[i].length())
+    off += chunks[i].length()
+  }
+
+  let tbl = match parse_xlsx_bytes(model::TemplateKind::Mini, xlsx) {
+    Ok(v) => v
+    Err(e) => panic("XLSX parse failed: \{e}")
+  }
+  if tbl.rows.length() != 1 || tbl.rows[0][0] != "271061220106" || tbl.rows[0][1] != "4000" || tbl.rows[0][2] != "RC0402FR-0722RL" {
+    panic("unexpected xlsx cell values")
+  }
+}
+
+fn build_mini_xlsx(shared_xml : String, sheet_xml : String) -> Bytes {
+  let chunks : Array[Bytes] = []
+  let mut total = 0
+  let w = zip::ZipStreamWriter::new(fn(c : Bytes) -> Result[Unit, String] {
+    chunks.push(c)
+    total += c.length()
+    Ok(())
+  })
+  let _ = w.add_file("xl/sharedStrings.xml", shared_xml.to_bytes())
+  let _ = w.add_file("xl/worksheets/sheet1.xml", sheet_xml.to_bytes())
+  let _ = w.finish()
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..chunks.length() {
+    chunks[i].blit_to(out, 0, off, chunks[i].length())
+    off += chunks[i].length()
+  }
+  out
+}
+
+test "XLSX hardening: skips phonetic ruby and huge col refs, rejects formula errors and scientific notation" {
+  // 1. Phonetic <rPh> skipped and huge column ref ZZZZZZ1 safely ignored without OOM
+  let shared = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><si><t>PN</t></si><si><t>QTY</t></si><si><t>MPN (QVL)</t></si><si><t>271061220106</t><rPh sb=\"0\" eb=\"2\"><t>PHONETIC</t></rPh></si><si><t>RC0402FR-0722RL</t></si></sst>"
+  let sheet_ok = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\" t=\"s\"><v>3</v></c><c r=\"B2\"><v>4000</v></c><c r=\"C2\" t=\"s\"><v>4</v></c><c r=\"ZZZZZZ2\"><v>999</v></c></row></sheetData></worksheet>"
+  let tbl = match parse_xlsx_bytes(model::TemplateKind::Mini, build_mini_xlsx(shared, sheet_ok)) {
+    Ok(v) => v
+    Err(e) => panic("expected hardened xlsx to parse: \{e}")
+  }
+  if tbl.rows[0][0] != "271061220106" {
+    panic("phonetic ruby should have been stripped, got \{tbl.rows[0][0]}")
+  }
+
+  // 2. Formula error cell t="e" rejected
+  let sheet_err = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\" t=\"e\"><v>#REF!</v></c><c r=\"B2\"><v>4000</v></c><c r=\"C2\" t=\"s\"><v>4</v></c></row></sheetData></worksheet>"
+  match parse_xlsx_bytes(model::TemplateKind::Mini, build_mini_xlsx(shared, sheet_err)) {
+    Ok(_) => panic("formula error cell must be rejected")
+    Err(_) => ()
+  }
+
+  // 3. Scientific notation rejected
+  let sheet_sci = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"s\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\"><v>3.59111432000001E+14</v></c><c r=\"B2\"><v>4000</v></c><c r=\"C2\" t=\"s\"><v>4</v></c></row></sheetData></worksheet>"
+  match parse_xlsx_bytes(model::TemplateKind::Mini, build_mini_xlsx(shared, sheet_sci)) {
+    Ok(_) => panic("scientific notation cell must be rejected")
+    Err(_) => ()
+  }
+}

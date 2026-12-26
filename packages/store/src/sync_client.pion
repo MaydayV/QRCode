@@ -1,0 +1,505 @@
+// Lightweight HTTPS sync client for Cloudflare Workers + D1 dedup & batch history sync.
+// Fail-closed design: timeout or transport ambiguity never silently drops a lock or falls back
+// to local-only commit; callers retry with the exact same `batch_id` idempotency key.
+
+import "fetch"
+import "json"
+import "model"
+import "sqlite"
+
+#derive(Json)
+pub struct RemoteCommitPayload {
+  pub batch_id : String
+  pub label_type : String
+  pub source_mode : String
+  pub operator_name : String
+  pub vendor_code : String
+  pub date_code : String
+  pub msd_level : String
+  pub rohs_level : String
+  pub created_at : String
+  pub skip_conflicts : Bool
+  pub items : Array[CommitItemInput]
+}
+
+#derive(Json)
+pub struct RemoteCommitResponse {
+  pub ok : Bool
+  pub batch_id : String
+  pub inserted : Int
+  pub idempotent : Bool
+  pub error : String
+  pub conflicts : Array[ConflictInfo]
+}
+
+#derive(Json)
+pub struct RemoteBatchRecord {
+  pub seq : Int64
+  pub batch_id : String
+  pub label_type : String
+  pub source_mode : String
+  pub operator_name : String
+  pub vendor_code : String
+  pub date_code : String
+  pub msd_level : String
+  pub rohs_level : String
+  pub status : String
+  pub created_at : String
+  pub voided_at : String
+  pub voided_by : String
+  pub items : Array[CommitItemInput]
+}
+
+#derive(Json)
+pub struct RemotePullResponse {
+  pub ok : Bool
+  pub next_cursor : Int64
+  pub has_more : Bool
+  pub batches : Array[RemoteBatchRecord]
+  pub error : String
+}
+
+#derive(Json)
+pub struct RemoteVoidRequest {
+  pub batch_id : String
+  pub operator_name : String
+}
+
+#derive(Json)
+pub struct RemoteVoidResponse {
+  pub ok : Bool
+  pub voided : Int
+  pub error : String
+}
+
+#derive(Json)
+pub struct RemoteSequenceRequest {
+  pub label_type : String
+  pub vendor_code : String
+  pub date_code : String
+  pub seed_serial : String
+  pub count : Int
+  pub reset_to_new_chain : Bool
+}
+
+#derive(Json)
+pub struct RemoteSequenceResponse {
+  pub ok : Bool
+  pub next_number : Int64
+  pub codes : Array[String]
+  pub error : String
+}
+
+pub enum SyncError {
+  Disabled
+  InvalidConfig(String)
+  NetworkUncertain(String)
+  Unauthorized
+  Conflict(Array[ConflictInfo])
+  ServerError(String)
+}
+
+pub fn SyncError::to_string(self : SyncError) -> String {
+  match self {
+    Disabled => "团队同步未启用"
+    InvalidConfig(m) => "同步配置无效：\{m}"
+    NetworkUncertain(m) => "同步连接中断或超时（状态不确定，请保留当前批次重试以触发幂等确认）：\{m}"
+    Unauthorized => "同步口令无效（401），请检查团队口令"
+    Conflict(cs) => "云端检测到 \{cs.length()} 条重复编码冲突"
+    ServerError(m) => "同步服务错误：\{m}"
+  }
+}
+
+fn trim_trailing_slash(url : String) -> String {
+  let mut s = url.trim()
+  while s.ends_with("/") {
+    s = s.slice(0, s.length() - 1)
+  }
+  s
+}
+
+/// Strictly allow plaintext HTTP ONLY for exact loopback hosts (`127.0.0.1`, `localhost`, `[::1]`)
+/// with no `@` userinfo smuggling (rejects `http://localhost.evil.com`, `http://localhost@evil.com`).
+pub fn is_local_http_endpoint(base : String) -> Bool {
+  if !base.starts_with("http://") {
+    return false
+  }
+  let rest = base.slice(7, base.length())
+  if rest.length() == 0 {
+    return false
+  }
+  let mut end = rest.length()
+  for i in 0..rest.length() {
+    let b = rest.code_unit_at(i)
+    if b == 47 || b == 63 || b == 35 {
+      end = i
+      break
+    }
+    if b == 64 {
+      // Reject userinfo (`@`) smuggling
+      return false
+    }
+  }
+  let authority = rest.slice(0, end)
+  if authority == "localhost" || authority == "127.0.0.1" || authority == "[::1]" {
+    return true
+  }
+  if authority.starts_with("localhost:") {
+    return authority.length() > 10
+  }
+  if authority.starts_with("127.0.0.1:") {
+    return authority.length() > 10
+  }
+  if authority.starts_with("[::1]:") {
+    return authority.length() > 6
+  }
+  false
+}
+
+fn validate_sync_config(cfg : SyncSettings) -> Result[String, SyncError] {
+  if !cfg.enabled {
+    return Err(SyncError::Disabled)
+  }
+  let base = trim_trailing_slash(cfg.endpoint)
+  if !base.starts_with("https://") && !is_local_http_endpoint(base) {
+    return Err(SyncError::InvalidConfig("同步地址必须以 https:// 开头（仅本机 127.0.0.1 / localhost 调试允许 http://）"))
+  }
+  if cfg.team_token.trim().length() == 0 {
+    return Err(SyncError::InvalidConfig("请填写团队同步口令"))
+  }
+  Ok(base)
+}
+
+fn send_authed_json(
+  world : World,
+  cfg : SyncSettings,
+  method_name : String,
+  path : String,
+  body_json : Option[String],
+) -> Result[(Int, String), SyncError] {
+  let base = validate_sync_config(cfg)?
+  let full_url = "\{base}\{path}"
+  let allow_plain = is_local_http_endpoint(base)
+  let req = fetch::request(method_name, full_url)
+  match fetch::set_header(req, "Authorization", "Bearer \{cfg.team_token.trim()}") {
+    Ok(_) => ()
+    Err(e) => return Err(SyncError::InvalidConfig(e.to_string()))
+  }
+  match fetch::set_header(req, "Accept", "application/json") {
+    Ok(_) => ()
+    Err(e) => return Err(SyncError::InvalidConfig(e.to_string()))
+  }
+  if allow_plain {
+    fetch::allow_http(req)
+  }
+  match body_json {
+    Some(b) => {
+      match fetch::set_header(req, "Content-Type", "application/json") {
+        Ok(_) => ()
+        Err(e) => return Err(SyncError::InvalidConfig(e.to_string()))
+      }
+      fetch::set_body_string(req, b)
+    }
+    None => ()
+  }
+  let resp = match fetch::send(world, req) {
+    Ok(r) => r
+    Err(e) => return Err(SyncError::NetworkUncertain(e.to_string()))
+  }
+  let text = fetch::text(resp)
+  if resp.status == 401 || resp.status == 403 {
+    return Err(SyncError::Unauthorized)
+  }
+  Ok((resp.status, text))
+}
+
+pub fn sync_health(world : World, cfg : SyncSettings) -> Result[String, SyncError] {
+  let (status, body) = send_authed_json(world, cfg, "GET", "/api/v1/health", None)?
+  if status >= 200 && status < 300 {
+    Ok(body)
+  } else {
+    Err(SyncError::ServerError("HTTP \{status}: \{body}"))
+  }
+}
+
+pub fn sync_commit_batch(
+  world : World,
+  cfg : SyncSettings,
+  req : CommitRequest,
+) -> Result[RemoteCommitResponse, SyncError] {
+  let payload = RemoteCommitPayload::{
+    batch_id: req.batch_id,
+    label_type: req.kind.code(),
+    source_mode: req.source_mode,
+    operator_name: req.operator_name,
+    vendor_code: req.vendor_code,
+    date_code: req.date_code,
+    msd_level: req.msd_level,
+    rohs_level: req.rohs_level,
+    created_at: req.created_at,
+    skip_conflicts: req.skip_conflicts,
+    items: req.items,
+  }
+  let (status, body) = send_authed_json(world, cfg, "POST", "/api/v1/batches/commit", Some(json::to_string(payload)))?
+  let decoded : Result[RemoteCommitResponse, json::DecodeError] = json::from_str(body)
+  let parsed = match decoded {
+    Ok(v) => v
+    Err(e) => return Err(SyncError::ServerError("解析云端响应失败(HTTP \{status}): \{e.to_string()}"))
+  }
+  if status == 409 || (!parsed.ok && parsed.conflicts.length() > 0) {
+    return Err(SyncError::Conflict(parsed.conflicts))
+  }
+  if status < 200 || status >= 300 || !parsed.ok {
+    return Err(SyncError::ServerError(if parsed.error.length() > 0 { parsed.error } else { "HTTP \{status}" }))
+  }
+  Ok(parsed)
+}
+
+pub fn sync_preview_sequence(
+  world : World,
+  cfg : SyncSettings,
+  kind : model::TemplateKind,
+  vendor_code : String,
+  date_code : String,
+  seed_serial : String,
+  count : Int,
+  reset_to_new_chain : Bool,
+) -> Result[RemoteSequenceResponse, SyncError] {
+  let payload = RemoteSequenceRequest::{
+    label_type: kind.code(),
+    vendor_code,
+    date_code,
+    seed_serial,
+    count,
+    reset_to_new_chain,
+  }
+  let (status, body) = send_authed_json(world, cfg, "POST", "/api/v1/sequence/preview", Some(json::to_string(payload)))?
+  let decoded : Result[RemoteSequenceResponse, json::DecodeError] = json::from_str(body)
+  let parsed = match decoded {
+    Ok(v) => v
+    Err(e) => return Err(SyncError::ServerError("解析序列预览失败(HTTP \{status}): \{e.to_string()}"))
+  }
+  if status < 200 || status >= 300 || !parsed.ok {
+    return Err(SyncError::ServerError(if parsed.error.length() > 0 { parsed.error } else { "HTTP \{status}" }))
+  }
+  Ok(parsed)
+}
+
+pub fn sync_void_batch(
+  world : World,
+  cfg : SyncSettings,
+  batch_id : String,
+  operator_name : String,
+) -> Result[RemoteVoidResponse, SyncError] {
+  let payload = RemoteVoidRequest::{ batch_id, operator_name }
+  let (status, body) = send_authed_json(world, cfg, "POST", "/api/v1/batches/void", Some(json::to_string(payload)))?
+  let decoded : Result[RemoteVoidResponse, json::DecodeError] = json::from_str(body)
+  let parsed = match decoded {
+    Ok(v) => v
+    Err(e) => return Err(SyncError::ServerError("解析作废响应失败(HTTP \{status}): \{e.to_string()}"))
+  }
+  if status < 200 || status >= 300 || !parsed.ok {
+    return Err(SyncError::ServerError(if parsed.error.length() > 0 { parsed.error } else { "HTTP \{status}" }))
+  }
+  Ok(parsed)
+}
+
+/// Atomically apply one page of remote batches (with their authoritative active/voided status
+/// and audit metadata) into the local SQLite ledger. Never inserts voided items as active,
+/// never silently drops failed batches, and never advances cursor on error.
+fn Ledger::apply_remote_page(
+  self : Ledger,
+  batches : Array[RemoteBatchRecord],
+) -> Result[Int, String] {
+  let applied_ref = [0]
+  let tx_res = self.db.transaction_err(
+    fn(db : sqlite::Db) -> Result[Unit, String] {
+      let upsert_batch = match db.prepare(
+        "INSERT INTO label_batches(batch_id, label_type, source_mode, operator_name, vendor_code, date_code, msd_level, rohs_level, row_count, status, sync_state, created_at, voided_at, voided_by) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'synced',?11,?12,?13) ON CONFLICT(batch_id) DO UPDATE SET status=excluded.status, sync_state='synced', voided_at=excluded.voided_at, voided_by=excluded.voided_by, row_count=excluded.row_count"
+      ) {
+        Ok(s) => s
+        Err(e) => return Err(e.to_string())
+      }
+      let void_items = match db.prepare("UPDATE label_items SET status = 'voided' WHERE batch_id = ?1") {
+        Ok(s) => s
+        Err(e) => {
+          let _ = upsert_batch.finalize()
+          return Err(e.to_string())
+        }
+      }
+      let ins_item = match db.prepare(
+        "INSERT OR IGNORE INTO label_items(batch_id, row_index, label_type, full_code, vendor_code, date_code, serial_prefix, serial_number, serial_width, payload_json, status, created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"
+      ) {
+        Ok(s) => s
+        Err(e) => {
+          let _ = void_items.finalize()
+          let _ = upsert_batch.finalize()
+          return Err(e.to_string())
+        }
+      }
+
+      for i in 0..batches.length() {
+        let b = batches[i]
+        let bid = b.batch_id.trim()
+        if !model::is_safe_batch_id(bid) {
+          let _ = ins_item.finalize()
+          let _ = void_items.finalize()
+          let _ = upsert_batch.finalize()
+          return Err("云端返回非法 batch_id: \{bid}")
+        }
+        let ltype = match b.label_type {
+          "p2" => "p2"
+          "mini" => "mini"
+          _ => "box"
+        }
+        let smode = if b.source_mode == "rule" { "rule" } else { "manual" }
+        let status = if b.status == "voided" { "voided" } else { "active" }
+
+        let _ = upsert_batch.reset()
+        let _ = upsert_batch.clear_bindings()
+        let _ = upsert_batch.bind_text(1, bid)
+        let _ = upsert_batch.bind_text(2, ltype)
+        let _ = upsert_batch.bind_text(3, smode)
+        let _ = upsert_batch.bind_text(4, b.operator_name)
+        let _ = upsert_batch.bind_text(5, b.vendor_code)
+        let _ = upsert_batch.bind_text(6, b.date_code)
+        let _ = upsert_batch.bind_text(7, b.msd_level)
+        let _ = upsert_batch.bind_text(8, b.rohs_level)
+        let _ = upsert_batch.bind_int64(9, b.items.length().to_int64())
+        let _ = upsert_batch.bind_text(10, status)
+        let _ = upsert_batch.bind_text(11, b.created_at)
+        if b.voided_at.length() > 0 {
+          let _ = upsert_batch.bind_text(12, b.voided_at)
+        } else {
+          let _ = upsert_batch.bind_null(12)
+        }
+        if b.voided_by.length() > 0 {
+          let _ = upsert_batch.bind_text(13, b.voided_by)
+        } else {
+          let _ = upsert_batch.bind_null(13)
+        }
+        match upsert_batch.step() {
+          Ok(_) => ()
+          Err(e) => {
+            let _ = ins_item.finalize()
+            let _ = void_items.finalize()
+            let _ = upsert_batch.finalize()
+            return Err("同步写入批次头失败: \{e.to_string()}")
+          }
+        }
+
+        if status == "voided" {
+          let _ = void_items.reset()
+          let _ = void_items.clear_bindings()
+          let _ = void_items.bind_text(1, bid)
+          match void_items.step() {
+            Ok(_) => ()
+            Err(e) => {
+              let _ = ins_item.finalize()
+              let _ = void_items.finalize()
+              let _ = upsert_batch.finalize()
+              return Err("同步更新作废明细失败: \{e.to_string()}")
+            }
+          }
+        }
+
+        for k in 0..b.items.length() {
+          let item = b.items[k]
+          let code = item.full_code.trim()
+          if code.length() == 0 {
+            continue
+          }
+          let _ = ins_item.reset()
+          let _ = ins_item.clear_bindings()
+          let _ = ins_item.bind_text(1, bid)
+          let _ = ins_item.bind_int64(2, item.row_index.to_int64())
+          let _ = ins_item.bind_text(3, ltype)
+          let _ = ins_item.bind_text(4, code)
+          let _ = ins_item.bind_text(5, b.vendor_code)
+          let _ = ins_item.bind_text(6, b.date_code)
+          let tail_target = strip_vendor_date(code, b.vendor_code, b.date_code)
+          match model::parse_serial_tail(tail_target) {
+            Ok(t) => {
+              let _ = ins_item.bind_text(7, t.prefix)
+              let _ = ins_item.bind_int64(8, t.number)
+              let _ = ins_item.bind_int64(9, t.width.to_int64())
+            }
+            Err(_) => {
+              let _ = ins_item.bind_null(7)
+              let _ = ins_item.bind_null(8)
+              let _ = ins_item.bind_null(9)
+            }
+          }
+          let _ = ins_item.bind_text(10, item.payload_json)
+          let _ = ins_item.bind_text(11, status)
+          let _ = ins_item.bind_text(12, b.created_at)
+          match ins_item.step() {
+            Ok(_) => ()
+            Err(e) => {
+              let _ = ins_item.finalize()
+              let _ = void_items.finalize()
+              let _ = upsert_batch.finalize()
+              return Err("同步写入批次明细失败: \{e.to_string()}")
+            }
+          }
+        }
+        applied_ref[0] += 1
+      }
+
+      let _ = ins_item.finalize()
+      let _ = void_items.finalize()
+      let _ = upsert_batch.finalize()
+      Ok(())
+    },
+    fn(e : sqlite::SqliteError) -> String { e.to_string() },
+  )
+  match tx_res {
+    Ok(_) => Ok(applied_ref[0])
+    Err(e) => Err(e)
+  }
+}
+
+/// Pull teammates' batches incrementally across all pending pages and merge atomically into SQLite.
+pub fn Ledger::sync_pull_from_remote(
+  self : Ledger,
+  world : World,
+  cfg : SyncSettings,
+) -> Result[(Int, Int64), SyncError] {
+  let mut cursor = cfg.last_cursor
+  let mut total_applied = 0
+  let mut pages = 0
+  let max_pages = 50
+
+  while pages < max_pages {
+    pages += 1
+    let path = "/api/v1/batches/pull?since=\{cursor}&limit=50"
+    let (status, body) = send_authed_json(world, cfg, "GET", path, None)?
+    let decoded : Result[RemotePullResponse, json::DecodeError] = json::from_str(body)
+    let parsed = match decoded {
+      Ok(v) => v
+      Err(e) => return Err(SyncError::ServerError("解析拉取响应失败(HTTP \{status}): \{e.to_string()}"))
+    }
+    if status < 200 || status >= 300 || !parsed.ok {
+      return Err(SyncError::ServerError(if parsed.error.length() > 0 { parsed.error } else { "HTTP \{status}" }))
+    }
+    if parsed.batches.length() == 0 {
+      if parsed.next_cursor > cursor {
+        cursor = parsed.next_cursor
+      }
+      break
+    }
+    match self.apply_remote_page(parsed.batches) {
+      Ok(n) => {
+        total_applied += n
+        if parsed.next_cursor > cursor {
+          cursor = parsed.next_cursor
+        }
+      }
+      Err(e) => return Err(SyncError::ServerError("本地应用云端批次失败（游标未推进）: \{e}"))
+    }
+    if !parsed.has_more {
+      break
+    }
+  }
+  Ok((total_applied, cursor))
+}

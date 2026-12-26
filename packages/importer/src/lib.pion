@@ -1,0 +1,576 @@
+// Pure-Pion table importer for Excel (.xlsx), CSV (UTF-8 / GB18030), and Excel clipboard TSV paste.
+
+import "encoding"
+import "model"
+import "xml"
+import "zip"
+
+pub struct ImportedTable {
+  pub headers : Array[String]
+  pub rows : Array[Array[String]]
+}
+
+pub fn expected_headers(kind : model::TemplateKind) -> Array[String] {
+  match kind {
+    Box => ["BOX ID", "P/N", "QTY", "MPN (QVL)", "Maker", "4L", "MITAC P/N description"]
+    P2 => ["P2", "PN", "QTY", "MPN (QVL)", "DATE", "Lot No.", "Manufacturer", "4L", "REF"]
+    Mini => ["PN", "QTY", "MPN (QVL)"]
+  }
+}
+
+pub fn sample_row(kind : model::TemplateKind) -> Array[String] {
+  match kind {
+    Box => ["359111432000001", "271061220106", "10000", "RC0402FR-0722RL", "YAGEO", "TW", "厚膜电阻 0402"]
+    P2 => ["359111504001FA", "271061220106", "4000", "RC0402FR-0722RL", "1504", "150411A", "YAGEO", "TW", "R0000000"]
+    Mini => ["271061220106", "4000", "RC0402FR-0722RL"]
+  }
+}
+
+fn csv_escape_field(s : String) -> String {
+  if s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r") {
+    let escaped = s.replace("\"", "\"\"")
+    "\"\{escaped}\""
+  } else {
+    s
+  }
+}
+
+/// Generate a UTF-8 BOM CSV template that opens cleanly in Excel with Chinese text.
+pub fn build_sample_csv(kind : model::TemplateKind) -> Bytes {
+  let hdrs = expected_headers(kind)
+  let row = sample_row(kind)
+  let sb = StringBuilder::new()
+  sb.write_string("\u{FEFF}")
+  for i in 0..hdrs.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(csv_escape_field(hdrs[i]))
+  }
+  sb.write_string("\r\n")
+  for i in 0..row.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(csv_escape_field(row[i]))
+  }
+  sb.write_string("\r\n")
+  sb.to_string().to_bytes()
+}
+
+fn normalize_header_key(s : String) -> String {
+  let trimmed = s.trim()
+  let buf : Array[Byte] = Array::with_capacity(trimmed.length())
+  for i in 0..trimmed.length() {
+    let b = trimmed.code_unit_at(i)
+    if b != 32 && b != 9 && b != 10 && b != 13 {
+      let c = if b >= 65 && b <= 90 { b + 32 } else { b }
+      buf.push(c.to_byte())
+    }
+  }
+  let out = Bytes::new(buf.length())
+  for i in 0..buf.length() {
+    out.write_u8(i, buf[i].to_int())
+  }
+  out.to_string()
+}
+
+fn row_is_empty(row : Array[String]) -> Bool {
+  for i in 0..row.length() {
+    if row[i].trim().length() > 0 {
+      return false
+    }
+  }
+  true
+}
+
+fn row_matches_headers(row : Array[String], expected : Array[String]) -> Bool {
+  if row.length() < expected.length() {
+    return false
+  }
+  for i in 0..expected.length() {
+    if normalize_header_key(row[i]) != normalize_header_key(expected[i]) {
+      return false
+    }
+  }
+  true
+}
+
+fn normalize_rows_for_template(
+  kind : model::TemplateKind,
+  raw_rows : Array[Array[String]],
+  require_header : Bool,
+) -> Result[ImportedTable, String] {
+  let expected = expected_headers(kind)
+  let col_count = expected.length()
+  if raw_rows.length() == 0 {
+    return Err("导入内容为空")
+  }
+  let mut start_idx = 0
+  if row_matches_headers(raw_rows[0], expected) {
+    start_idx = 1
+  } else if require_header {
+    return Err("表头不匹配，请按模板顺序填写（\{expected.join(", ")}）")
+  }
+
+  let rows : Array[Array[String]] = []
+  for r in start_idx..raw_rows.length() {
+    let src = raw_rows[r]
+    let out : Array[String] = Array::with_capacity(col_count)
+    for c in 0..col_count {
+      let cell_val = if c < src.length() { src[c].trim() } else { "" }
+      out.push(cell_val)
+    }
+    if !row_is_empty(out) {
+      rows.push(out)
+    }
+  }
+  if rows.length() == 0 {
+    return Err("未检测到有效数据行")
+  }
+  Ok(ImportedTable::{ headers: expected, rows })
+}
+
+/// Decode bytes as UTF-8 (strict) or fallback to GB18030 (Windows Excel Chinese CSV).
+pub fn decode_text_bytes(raw : Bytes) -> String {
+  let (decoded_bom, enc, had_err) = encoding::decode_with_bom_sniffing(encoding::Encoding::Utf8, raw)
+  if !had_err && enc.equals(encoding::Encoding::Utf8) {
+    return decoded_bom
+  }
+  if !enc.equals(encoding::Encoding::Utf8) {
+    return decoded_bom
+  }
+  encoding::decode(encoding::Encoding::Gb18030, raw)
+}
+
+/// Thread-safe (`Send`) RFC 4180 CSV/TSV parser supporting quoted fields, escaped quotes, and CRLF/LF.
+fn parse_delimited_text(text : String, delim : Int) -> Array[Array[String]] {
+  let rows : Array[Array[String]] = []
+  let mut row : Array[String] = []
+  let field_bytes : Array[Byte] = []
+  let n = text.length()
+  let mut i = 0
+  let mut in_quotes = false
+
+  let flush_field = fn() -> String {
+    let out = Bytes::new(field_bytes.length())
+    for k in 0..field_bytes.length() {
+      out.write_u8(k, field_bytes[k].to_int())
+    }
+    field_bytes.clear()
+    out.to_string().trim()
+  }
+
+  while i < n {
+    let b = text.code_unit_at(i)
+    if in_quotes {
+      if b == 34 {
+        if i + 1 < n && text.code_unit_at(i + 1) == 34 {
+          field_bytes.push(34.to_byte())
+          i += 2
+        } else {
+          in_quotes = false
+          i += 1
+        }
+      } else {
+        field_bytes.push(b.to_byte())
+        i += 1
+      }
+    } else if b == 34 && field_bytes.length() == 0 {
+      in_quotes = true
+      i += 1
+    } else if b == delim {
+      row.push(flush_field())
+      i += 1
+    } else if b == 13 || b == 10 {
+      if b == 13 && i + 1 < n && text.code_unit_at(i + 1) == 10 {
+        i += 2
+      } else {
+        i += 1
+      }
+      row.push(flush_field())
+      rows.push(row)
+      row = []
+    } else {
+      field_bytes.push(b.to_byte())
+      i += 1
+    }
+  }
+  if field_bytes.length() > 0 || row.length() > 0 {
+    row.push(flush_field())
+    rows.push(row)
+  }
+  rows
+}
+
+/// Parse CSV file bytes for the given template.
+pub fn parse_csv_bytes(kind : model::TemplateKind, raw : Bytes) -> Result[ImportedTable, String] {
+  let text = decode_text_bytes(raw).replace("\u{FEFF}", "")
+  let raw_rows = parse_delimited_text(text, 44)
+  normalize_rows_for_template(kind, raw_rows, true)
+}
+
+/// Parse multi-row Excel/Numbers clipboard TSV (or single-column newline paste).
+/// Automatically strips a matching header row if pasted along with data.
+pub fn parse_clipboard_paste(kind : model::TemplateKind, text : String) -> Result[ImportedTable, String] {
+  let cleaned = text.replace("\u{FEFF}", "")
+  if cleaned.trim().length() == 0 {
+    return Err("剪贴板内容为空")
+  }
+  let delim = if cleaned.contains("\t") { 9 } else { 44 }
+  let raw_rows = parse_delimited_text(cleaned, delim)
+  normalize_rows_for_template(kind, raw_rows, false)
+}
+
+// ============================================================================
+// Pure-Pion OOXML (.xlsx / .xlsm) Parser (ZIP-bomb & OOM hardened)
+// ============================================================================
+
+let MAX_XLSX_FILE_BYTES : Int = 20 * 1024 * 1024
+let MAX_XLSX_XML_BYTES : Int = 32 * 1024 * 1024
+let MAX_XLSX_COLS : Int = 32
+let MAX_XLSX_ROWS : Int = 10000
+let MAX_SHARED_STRINGS : Int = 100000
+
+fn read_zip_entry_bounded(zr : zip::ZipReader, name : String, max_bytes : Int) -> Result[Bytes, String] {
+  let idx = match zr.find_index(name) {
+    Some(i) => i
+    None => return Err("XLSX 缺少文件：\{name}")
+  }
+  let entries = zr.entries()
+  if idx < entries.length() && entries[idx].uncompressed_size > max_bytes.to_int64() {
+    return Err("XLSX 内部 XML 超出安全大小上限（\{name}）")
+  }
+  let prefix = match zr.read_entry_prefix(idx, max_bytes) {
+    Ok(p) => p
+    Err(e) => return Err("解压 XLSX 条目 \{name} 失败: \{e.to_string()}")
+  }
+  if prefix.truncated {
+    return Err("XLSX 内部 XML 解压后超出安全大小上限（\{name}），疑似异常压缩包")
+  }
+  Ok(prefix.data)
+}
+
+fn parse_col_index(cell_ref : String) -> Int {
+  let mut col = 0
+  let mut letters = 0
+  for i in 0..cell_ref.length() {
+    let b = cell_ref.code_unit_at(i)
+    if b >= 65 && b <= 90 {
+      letters += 1
+      if letters > 3 {
+        return -1
+      }
+      col = col * 26 + (b - 64)
+    } else if b >= 97 && b <= 122 {
+      letters += 1
+      if letters > 3 {
+        return -1
+      }
+      col = col * 26 + (b - 96)
+    } else {
+      break
+    }
+  }
+  if letters > 0 && col <= 16384 { col - 1 } else { -1 }
+}
+
+fn has_scientific_notation(s : String) -> Bool {
+  s.contains("E+") || s.contains("e+") || s.contains("E-") || s.contains("e-")
+}
+
+fn normalize_xlsx_number(raw : String) -> Result[String, String] {
+  let s = raw.trim()
+  if has_scientific_notation(s) {
+    return Err("检测到 Excel 科学计数法数值「\{s}」，请将该列设为文本格式后再导入以免条码精度丢失")
+  }
+  if !s.contains(".") {
+    return Ok(s)
+  }
+  // Strip trailing ".0" / ".000" for whole integer quantities like "10000.0"
+  let dot = s.index_of(".")
+  if dot <= 0 {
+    return Ok(s)
+  }
+  let frac = s.slice(dot + 1, s.length())
+  let mut all_zero = frac.length() > 0
+  for i in 0..frac.length() {
+    if frac.code_unit_at(i) != 48 {
+      all_zero = false
+      break
+    }
+  }
+  if all_zero { Ok(s.slice(0, dot)) } else { Ok(s) }
+}
+
+fn collect_node_text(node : xml::Node) -> String {
+  let sb = StringBuilder::new()
+  let desc = node.descendants()
+  for i in 0..desc.length() {
+    let n = desc[i]
+    if n.is_text() {
+      match n.text() {
+        Some(t) => sb.write_string(t)
+        None => ()
+      }
+    }
+  }
+  sb.to_string()
+}
+
+/// Extract text from `<si>` or `<is>` while skipping `<rPh>` phonetic ruby annotations.
+fn collect_ooxml_string_text(container : xml::Node) -> String {
+  let sb = StringBuilder::new()
+  let children = container.children()
+  for i in 0..children.length() {
+    let ch = children[i]
+    if !ch.is_element() {
+      continue
+    }
+    let tag = ch.tag_name().name()
+    if tag == "t" {
+      sb.write_string(collect_node_text(ch))
+    } else if tag == "r" {
+      let r_children = ch.children()
+      for k in 0..r_children.length() {
+        let rc = r_children[k]
+        if rc.is_element() && rc.tag_name().name() == "t" {
+          sb.write_string(collect_node_text(rc))
+        }
+      }
+    }
+    // Intentionally skip <rPh> and <phoneticPr>
+  }
+  sb.to_string()
+}
+
+fn parse_shared_strings(xml_str : String) -> Array[String] {
+  let out : Array[String] = []
+  let doc = match xml::Document::parse(xml_str) {
+    Ok(d) => d
+    Err(_) => return out
+  }
+  let root = doc.root_element()
+  let children = root.children()
+  for i in 0..children.length() {
+    if out.length() >= MAX_SHARED_STRINGS {
+      break
+    }
+    let child = children[i]
+    if child.is_element() && child.tag_name().name() == "si" {
+      out.push(collect_ooxml_string_text(child))
+    }
+  }
+  out
+}
+
+fn resolve_first_sheet_path(zr : zip::ZipReader) -> String {
+  // Prefer the first visible worksheet declared in xl/workbook.xml + xl/_rels/workbook.xml.rels
+  let wb_bytes = match read_zip_entry_bounded(zr, "xl/workbook.xml", 4 * 1024 * 1024) {
+    Ok(b) => Some(b)
+    Err(_) => None
+  }
+  let rels_bytes = match read_zip_entry_bounded(zr, "xl/_rels/workbook.xml.rels", 4 * 1024 * 1024) {
+    Ok(b) => Some(b)
+    Err(_) => None
+  }
+  match (wb_bytes, rels_bytes) {
+    (Some(wb), Some(rb)) => {
+      let mut first_rid = ""
+      match xml::Document::parse(wb.to_string()) {
+        Ok(wdoc) => {
+          let wnodes = wdoc.descendants()
+          for i in 0..wnodes.length() {
+            let n = wnodes[i]
+            if n.is_element() && n.tag_name().name() == "sheet" {
+              let state = match n.attribute("state") {
+                Some(s) => s
+                None => "visible"
+              }
+              if state == "hidden" || state == "veryHidden" {
+                continue
+              }
+              let rid = match n.attribute("id") {
+                Some(r) => r
+                None => ""
+              }
+              if rid.length() > 0 {
+                first_rid = rid
+                break
+              }
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      if first_rid.length() > 0 {
+        match xml::Document::parse(rb.to_string()) {
+          Ok(rdoc) => {
+            let rnodes = rdoc.descendants()
+            for i in 0..rnodes.length() {
+              let n = rnodes[i]
+              if n.is_element() && n.tag_name().name() == "Relationship" {
+                let id = match n.attribute("Id") {
+                  Some(v) => v
+                  None => ""
+                }
+                if id == first_rid {
+                  match n.attribute("Target") {
+                    Some(target) if target.length() > 0 => {
+                      let clean = if target.starts_with("/") {
+                        target.slice(1, target.length())
+                      } else if target.starts_with("xl/") {
+                        target
+                      } else {
+                        "xl/\{target}"
+                      }
+                      if zr.find_index(clean).is_some() {
+                        return clean
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+              }
+            }
+          }
+          Err(_) => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match zr.find_index("xl/worksheets/sheet1.xml") {
+    Some(_) => return "xl/worksheets/sheet1.xml"
+    None => ()
+  }
+  let entries = zr.entries()
+  for i in 0..entries.length() {
+    let name = entries[i].name
+    if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+      return name
+    }
+  }
+  "xl/worksheets/sheet1.xml"
+}
+
+/// Parse an Excel .xlsx / .xlsm file in pure Pion without external dependencies.
+pub fn parse_xlsx_bytes(kind : model::TemplateKind, raw : Bytes) -> Result[ImportedTable, String] {
+  if raw.length() > MAX_XLSX_FILE_BYTES {
+    return Err("XLSX 文件超过 20 MiB 大小限制")
+  }
+  let zr = match zip::ZipReader::open(raw) {
+    Ok(r) => r
+    Err(e) => return Err("XLSX 文件不是有效的压缩包: \{e.to_string()}")
+  }
+
+  let shared_strings : Array[String] = match zr.find_index("xl/sharedStrings.xml") {
+    Some(_) => {
+      let bytes = read_zip_entry_bounded(zr, "xl/sharedStrings.xml", MAX_XLSX_XML_BYTES)?
+      parse_shared_strings(bytes.to_string())
+    }
+    None => []
+  }
+
+  let sheet_path = resolve_first_sheet_path(zr)
+  let sheet_bytes = read_zip_entry_bounded(zr, sheet_path, MAX_XLSX_XML_BYTES)?
+  let doc = match xml::Document::parse(sheet_bytes.to_string()) {
+    Ok(d) => d
+    Err(e) => return Err("XLSX 工作表 XML 解析失败: \{e.to_string()}")
+  }
+
+  let col_limit = expected_headers(kind).length()
+  let cap_cols = if col_limit < MAX_XLSX_COLS { col_limit } else { MAX_XLSX_COLS }
+  let raw_rows : Array[Array[String]] = []
+  let nodes = doc.descendants()
+  let mut xml_row_num = 0
+  for i in 0..nodes.length() {
+    let n = nodes[i]
+    if !n.is_element() || n.tag_name().name() != "row" {
+      continue
+    }
+    xml_row_num += 1
+    if raw_rows.length() >= MAX_XLSX_ROWS {
+      return Err("XLSX 数据行数超过上限（\{MAX_XLSX_ROWS} 行）")
+    }
+    let row_cells : Array[String] = []
+    let cells = n.children()
+    for c_idx in 0..cells.length() {
+      let cell = cells[c_idx]
+      if !cell.is_element() || cell.tag_name().name() != "c" {
+        continue
+      }
+      let col_idx = match cell.attribute("r") {
+        Some(r_ref) => parse_col_index(r_ref)
+        None => row_cells.length()
+      }
+      if col_idx < 0 || col_idx >= cap_cols {
+        continue
+      }
+      while row_cells.length() <= col_idx {
+        row_cells.push("")
+      }
+      let cell_type = match cell.attribute("t") {
+        Some(t) => t
+        None => ""
+      }
+      if cell_type == "e" {
+        return Err("第 \{xml_row_num} 行第 \{col_idx + 1} 列包含 Excel 公式错误（如 #REF! / #VALUE!），请修正后再导入")
+      }
+      let cell_val = if cell_type == "inlineStr" {
+        let mut inline_txt = ""
+        let c_children = cell.children()
+        for k in 0..c_children.length() {
+          let cc = c_children[k]
+          if cc.is_element() && cc.tag_name().name() == "is" {
+            inline_txt = collect_ooxml_string_text(cc)
+            break
+          }
+        }
+        inline_txt
+      } else {
+        let mut raw_v = ""
+        let c_children = cell.children()
+        for k in 0..c_children.length() {
+          let cc = c_children[k]
+          if cc.is_element() && cc.tag_name().name() == "v" {
+            raw_v = collect_node_text(cc)
+            break
+          }
+        }
+        if cell_type == "s" {
+          match raw_v.trim().to_int() {
+            Some(idx) if idx >= 0 && idx < shared_strings.length() => shared_strings[idx]
+            _ => ""
+          }
+        } else if cell_type == "b" {
+          if raw_v.trim() == "1" { "TRUE" } else { "FALSE" }
+        } else if cell_type == "str" {
+          raw_v
+        } else {
+          match normalize_xlsx_number(raw_v) {
+            Ok(v) => v
+            Err(msg) => return Err("第 \{xml_row_num} 行第 \{col_idx + 1} 列：\{msg}")
+          }
+        }
+      }
+      row_cells[col_idx] = cell_val.trim()
+    }
+    if !row_is_empty(row_cells) {
+      raw_rows.push(row_cells)
+    }
+  }
+
+  normalize_rows_for_template(kind, raw_rows, true)
+}
+
+/// Dispatch file import by filename extension (.xlsx / .xlsm / .csv).
+pub fn import_file_bytes(kind : model::TemplateKind, filename : String, raw : Bytes) -> Result[ImportedTable, String] {
+  let lower = filename.trim()
+  if lower.ends_with(".csv") || lower.ends_with(".CSV") {
+    return parse_csv_bytes(kind, raw)
+  }
+  if lower.ends_with(".xlsx") || lower.ends_with(".XLSX") || lower.ends_with(".xlsm") || lower.ends_with(".XLSM") {
+    return parse_xlsx_bytes(kind, raw)
+  }
+  if lower.ends_with(".xls") || lower.ends_with(".XLS") {
+    return Err("老格式 .xls 请在 Excel 中另存为 .xlsx 或直接复制表格粘贴到工作台")
+  }
+  Err("仅支持导入 .xlsx / .xlsm / .csv 文件，或直接从 Excel 粘贴")
+}

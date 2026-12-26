@@ -1,112 +1,107 @@
-import "fs"
-import "model"
-import "render"
+// Native desktop entrypoint (dual-thread Invar architecture matching ADB-Tool):
+// - Main thread runs Invar GPU UI (`screens::start`), strictly isolated via `#render_thread`
+// - Background thread runs `engine::run` with full `World` capabilities (SQLite, PDF/PNG/ZIP, sync, print)
 
-fn write_or_die(world : World, path : String, data : Bytes) -> Unit {
-  match fs::write_file(world, path, data) {
-    Ok(_) => io_println(world, "wrote \{path} (\{data.length()} bytes)")
-    Err(e) => {
-      io_println(world, "failed to write \{path}: \{e.to_string()}")
+import "engine"
+import "fs"
+import "host"
+import "hostapi"
+import "model"
+import "os"
+import "screens"
+import "ui"
+
+extern "C" fn host_exit(code : Int) -> Unit = "mb_host_exit"
+
+fn exe_dir(world : World) -> String {
+  let exe = match os::current_exe(world) {
+    Ok(p) => p
+    Err(_) => ""
+  }
+  let mut cut = exe.length()
+  while cut > 0 && exe.code_unit_at(cut - 1) != 47 && exe.code_unit_at(cut - 1) != 92 {
+    cut -= 1
+  }
+  exe.slice(0, cut)
+}
+
+fn locate_cjk_font(world : World) -> String {
+  let dir = exe_dir(world)
+  let mac = hostapi::platform() == 0
+  let candidates = if mac {
+    [
+      "\{dir}../Resources/fonts/NotoSansSC-Regular.ttf",
+      "\{dir}assets/fonts/NotoSansSC-Regular.ttf",
+      "assets/fonts/NotoSansSC-Regular.ttf",
+    ]
+  } else {
+    [
+      "\{dir}fonts\\NotoSansSC-Regular.ttf",
+      "\{dir}assets\\fonts\\NotoSansSC-Regular.ttf",
+      "assets/fonts/NotoSansSC-Regular.ttf",
+    ]
+  }
+  for i in 0..candidates.length() {
+    match fs::read_file(world, candidates[i]) {
+      Ok(_) => return candidates[i]
+      Err(_) => ()
     }
   }
+  ""
 }
 
 pub fn main(world : World) -> Int {
-  let font_pack = match fs::read_file(world, "assets/fonts/NotoSansSC-Regular.ttf") {
-    Ok(ttf) => render::FontPack::with_cjk(ttf)
-    Err(_) => render::FontPack::empty()
+  host::install()
+  let mac = hostapi::platform() == 0
+  if !mac {
+    hostapi::menu_setup("[{\"role\":\"tray\",\"visible\":false,\"close_without_tray\":\"quit\"}]")
+  }
+  let opts = engine::Options::{
+    data_dir: hostapi::data_root(),
+    font_path: locate_cjk_font(world),
   }
 
-  let box_payload = match model::build_box_payload(
-    model::BoxRow::{
-      box_id: "359111432000001",
-      pn: "271061220106",
-      qty: "10000",
-      mpn: "RC0402FR-0722RL",
-      maker: "YAGEO",
-      coo: "TW",
-      desc: "厚膜电阻 0402 22Ω ±1%",
-      vd_override: "35911",
-    },
-    0,
-  ) {
-    Ok(v) => v
-    Err(e) => {
-      io_println(world, "box error: \{e}")
-      return 1
-    }
-  }
-  let box_item = render::LabelItem::Box(
-    box_payload,
-    model::Compliance::{ msd: model::MsdLevel::Level0, rohs: model::RohsLevel::Rohs },
-  )
+  let (worker, ctx) : (ui::Worker[model::AppCmd, model::AppEv], ui::WorkerCtx[model::AppCmd, model::AppEv]) = ui::Worker::pair()
+  let cmds : Channel[model::AppCmd] = Channel::new(0)
+  let evs : Channel[model::AppEv] = Channel::new(0)
+  let leaving : Channel[Int] = Channel::new(0)
+  let gone = AtomicInt::new(0)
 
-  let p2_payload = match model::build_p2_payload(
-    model::P2Row::{
-      s: "359111504001FA",
-      p: "271061220106",
-      qty: "4000",
-      mpn: "RC0402FR-0722RL",
-      date: "1504",
-      lot: "150411A",
-      maker: "YAGEO",
-      coo: "TW",
-      ref_code: "R0000000",
-    },
-    0,
-  ) {
-    Ok(v) => v
-    Err(e) => {
-      io_println(world, "p2 error: \{e}")
-      return 1
-    }
+  let leave = fn() -> Bool {
+    worker.close()
+    let _ = leaving.send(1)
+    gone.load() != 0
   }
-  let p2_item = render::LabelItem::P2(
-    p2_payload,
-    model::Compliance::{ msd: model::MsdLevel::Level2, rohs: model::RohsLevel::NonRohs },
-  )
+  hostapi::set_before_quit(leave)
 
-  let mini_payload = match model::build_mini_payload(
-    model::MiniRow::{
-      pn: "271061220106",
-      qty: "4000",
-      mpn: "RC0402FR-0722RL",
-    },
-    0,
-  ) {
-    Ok(v) => v
-    Err(e) => {
-      io_println(world, "mini error: \{e}")
-      return 1
-    }
-  }
-  let mini_item = render::LabelItem::Mini(mini_payload)
-
-  let out_dir = "baselines"
-
-  match render::render_label_png(box_item, font_pack) {
-    Ok(b) => write_or_die(world, "\{out_dir}/box_v2.png", b)
-    Err(e) => { io_println(world, "box png err: \{e}"); return 1 }
-  }
-  match render::render_label_png(p2_item, font_pack) {
-    Ok(b) => write_or_die(world, "\{out_dir}/p2_v2.png", b)
-    Err(e) => { io_println(world, "p2 png err: \{e}"); return 1 }
-  }
-  match render::render_label_png(mini_item, font_pack) {
-    Ok(b) => write_or_die(world, "\{out_dir}/mini_v2.png", b)
-    Err(e) => { io_println(world, "mini png err: \{e}"); return 1 }
-  }
-  match render::build_thermal_pdf([box_item], render::ThermalOptions::box_landscape_100x60(), font_pack) {
-    Ok(b) => write_or_die(world, "\{out_dir}/box_thermal_100x60.pdf", b)
-    Err(e) => { io_println(world, "box pdf err: \{e}"); return 1 }
-  }
-  match render::build_thermal_pdf([p2_item], render::ThermalOptions::default_for(model::TemplateKind::P2), font_pack) {
-    Ok(b) => write_or_die(world, "\{out_dir}/p2_thermal_50x30.pdf", b)
-    Err(e) => { io_println(world, "p2 pdf err: \{e}"); return 1 }
-  }
-  match render::build_a4_pdf(model::TemplateKind::Box, [box_item, box_item, box_item, box_item], render::A4Options::default(), font_pack) {
-    Ok(b) => write_or_die(world, "\{out_dir}/box_a4.pdf", b)
-    Err(e) => { io_println(world, "box a4 err: \{e}"); return 1 }
-  }
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while ctx.recv() is Some(cmd) {
+        let _ = cmds.send(cmd)
+      }
+      cmds.close()
+    })
+    spawn(s, fn() -> Unit {
+      engine::run(world, opts, cmds, evs)
+      evs.close()
+      gone.store(1)
+      unsafe { host_exit(0) }
+    })
+    spawn(s, fn() -> Unit {
+      while evs.recv() is Some(ev) {
+        ctx.emit(ev)
+      }
+    })
+    spawn(s, fn() -> Unit {
+      if leaving.recv() is Some(_) {
+        sleep_ms(world, 4000)
+        gone.store(1)
+        unsafe { host_exit(0) }
+      }
+    })
+    screens::start(worker)
+    worker.close()
+    leaving.close()
+  })
   0
 }

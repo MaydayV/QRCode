@@ -1,0 +1,34 @@
+// ASCII only: resource compilers read a file in the system code page unless told otherwise.
+#include "version.h"
+
+1 ICON "../../assets/icons/tag-label.ico"
+1 24 "BoxLabelGenerator.manifest"
+INVAR_ENV RCDATA "BoxLabelGenerator.env"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION_NUMBERS
+PRODUCTVERSION APP_VERSION_NUMBERS
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0
+FILEOS 0x40004
+FILETYPE 1
+FILESUBTYPE 0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404b0"
+    BEGIN
+      VALUE "CompanyName", "Colin"
+      VALUE "FileDescription", "Box Label Generator"
+      VALUE "FileVersion", APP_VERSION
+      VALUE "InternalName", "BoxLabelGenerator"
+      VALUE "OriginalFilename", "BoxLabelGenerator.exe"
+      VALUE "ProductName", "Box Label Generator"
+      VALUE "ProductVersion", APP_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x804, 1200
+  END
+END

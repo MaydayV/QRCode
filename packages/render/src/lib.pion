@@ -1,0 +1,945 @@
+// Pure-Pion 1:1 vector label renderer for BOX ID, P2, and Mini labels.
+// Produces:
+//   - Thermal continuous multi-page vector PDF (with mm offset & rotation)
+//   - A4 imposition single multi-page vector PDF (with optional cut grid)
+//   - High-resolution raster PNG (via folio + png) and streaming ZIP archive
+
+import "barcode"
+import "folio"
+import "folio_render"
+import "model"
+import "pdf"
+import "png"
+import "qrcode"
+import "zip"
+
+let MM_TO_PT : Double = 72.0 / 25.4
+let A4_WIDTH_PT : Double = 210.0 * MM_TO_PT
+let A4_HEIGHT_PT : Double = 297.0 * MM_TO_PT
+
+pub enum LabelItem {
+  Box(model::BoxPayload, model::Compliance)
+  P2(model::P2Payload, model::Compliance)
+  Mini(model::MiniPayload)
+}
+
+pub fn LabelItem::kind(self : LabelItem) -> model::TemplateKind {
+  match self {
+    Box(_, _) => model::TemplateKind::Box
+    P2(_, _) => model::TemplateKind::P2
+    Mini(_) => model::TemplateKind::Mini
+  }
+}
+
+pub fn LabelItem::export_stem(self : LabelItem) -> String {
+  match self {
+    Box(p, _) => p.export_stem
+    P2(p, _) => p.export_stem
+    Mini(p) => p.export_stem
+  }
+}
+
+pub val struct ThermalOptions {
+  pub width_mm : Double
+  pub height_mm : Double
+  pub offset_x_mm : Double
+  pub offset_y_mm : Double
+  pub rotation_deg : Int
+}
+
+pub fn ThermalOptions::default_for(kind : model::TemplateKind) -> ThermalOptions {
+  let sz = kind.thermal_size_mm()
+  ThermalOptions::{
+    width_mm: sz.width_mm,
+    height_mm: sz.height_mm,
+    offset_x_mm: 0.0,
+    offset_y_mm: 0.0,
+    rotation_deg: 0,
+  }
+}
+
+pub fn ThermalOptions::box_landscape_100x60() -> ThermalOptions {
+  ThermalOptions::{
+    width_mm: 100.0,
+    height_mm: 60.0,
+    offset_x_mm: 0.0,
+    offset_y_mm: 0.0,
+    rotation_deg: 90,
+  }
+}
+
+pub val struct A4Options {
+  pub draw_grid : Bool
+  pub offset_x_mm : Double
+  pub offset_y_mm : Double
+}
+
+pub fn A4Options::default() -> A4Options {
+  A4Options::{ draw_grid: true, offset_x_mm: 0.0, offset_y_mm: 0.0 }
+}
+
+pub struct FontPack {
+  pub cjk_ttf : Option[Bytes]
+}
+
+pub fn FontPack::empty() -> FontPack {
+  FontPack::{ cjk_ttf: None }
+}
+
+pub fn FontPack::with_cjk(ttf : Bytes) -> FontPack {
+  FontPack::{ cjk_ttf: Some(ttf) }
+}
+
+struct PdfFonts {
+  cjk : Option[pdf::FontId]
+}
+
+fn register_fonts(doc : pdf::PdfDoc, pack : FontPack) -> Result[PdfFonts, String] {
+  match pack.cjk_ttf {
+    Some(data) => {
+      match doc.add_font(data, subset=true, check_fs_type=false) {
+        Ok(fid) => Ok(PdfFonts::{ cjk: Some(fid) })
+        Err(e) => Err("注册中文字体失败: \{e.to_string()}")
+      }
+    }
+    None => Ok(PdfFonts::{ cjk: None })
+  }
+}
+
+// Helper: measure text in logical canvas pixels (assuming 1 canvas px = s pt).
+fn measure_text_px(
+  doc : pdf::PdfDoc,
+  fonts : PdfFonts,
+  text : String,
+  font_px : Double,
+  bold : Bool,
+  prefer_cjk : Bool,
+) -> Double {
+  if !prefer_cjk && is_pure_ascii(text) {
+    return measure_helvetica(text, font_px, bold)
+  }
+  match fonts.cjk {
+    Some(fid) => {
+      match doc.measure_text(fid, font_px, text) {
+        Ok(w) => w
+        Err(_) => measure_helvetica(text, font_px, bold)
+      }
+    }
+    None => measure_helvetica(text, font_px, bold)
+  }
+}
+
+fn fit_text_line(
+  doc : pdf::PdfDoc,
+  fonts : PdfFonts,
+  text : String,
+  max_w : Double,
+  font_px : Double,
+  bold : Bool,
+  prefer_cjk : Bool,
+) -> String {
+  if text.length() == 0 {
+    return ""
+  }
+  if measure_text_px(doc, fonts, text, font_px, bold, prefer_cjk) <= max_w {
+    return text
+  }
+  let mut cur = text
+  while cur.length() > 0 {
+    let candidate = "\{cur}..."
+    if measure_text_px(doc, fonts, candidate, font_px, bold, prefer_cjk) <= max_w {
+      return candidate
+    }
+    cur = drop_last_utf8_char(cur)
+  }
+  "..."
+}
+
+// Canvas (top-left origin, Y down) -> Local PDF box (bottom-left origin, Y up)
+struct CanvasMapper {
+  pub w : Double
+  pub h : Double
+  pub s : Double
+}
+
+fn CanvasMapper::x(self : CanvasMapper, cx : Double) -> Double {
+  cx * self.s
+}
+
+fn CanvasMapper::y_pt(self : CanvasMapper, cy : Double) -> Double {
+  (self.h - cy) * self.s
+}
+
+fn CanvasMapper::len(self : CanvasMapper, v : Double) -> Double {
+  v * self.s
+}
+
+fn CanvasMapper::fill_rect(self : CanvasMapper, page : pdf::Page, cx : Double, cy : Double, cw : Double, ch : Double) -> Unit {
+  if cw <= 0.0 || ch <= 0.0 {
+    return
+  }
+  page.rect(self.x(cx), (self.h - cy - ch) * self.s, cw * self.s, ch * self.s)
+  page.fill()
+}
+
+fn CanvasMapper::draw_text(
+  self : CanvasMapper,
+  doc : pdf::PdfDoc,
+  page : pdf::Page,
+  fonts : PdfFonts,
+  text : String,
+  cx : Double,
+  cy_baseline : Double,
+  font_px : Double,
+  bold : Bool,
+  align_right : Bool,
+  prefer_cjk : Bool,
+) -> Unit {
+  if text.length() == 0 {
+    return
+  }
+  let text_w = if align_right {
+    measure_text_px(doc, fonts, text, font_px, bold, prefer_cjk)
+  } else {
+    0.0
+  }
+  let x_pt = self.x(cx - text_w)
+  let y_pt = self.y_pt(cy_baseline)
+  let size_pt = font_px * self.s
+
+  if !prefer_cjk && is_pure_ascii(text) {
+    let sf = if bold { pdf::StandardFont::HelveticaBold } else { pdf::StandardFont::Helvetica }
+    page.text(x_pt, y_pt, size_pt, sf, text)
+    return
+  }
+  match fonts.cjk {
+    Some(fid) => page.text_embedded(x_pt, y_pt, size_pt, fid, text)
+    None => {
+      let sf = if bold { pdf::StandardFont::HelveticaBold } else { pdf::StandardFont::Helvetica }
+      page.text(x_pt, y_pt, size_pt, sf, text)
+    }
+  }
+}
+
+fn draw_code128_stretched(
+  m : CanvasMapper,
+  page : pdf::Page,
+  text : String,
+  cx : Double,
+  cy : Double,
+  cw : Double,
+  ch : Double,
+) -> Result[Unit, String] {
+  let bc = match barcode::encode_code128(text) {
+    Ok(v) => v
+    Err(e) => return Err("条码生成失败(\{text}): \{e}")
+  }
+  let runs = bc.runs()
+  let total_mod = bc.width.to_double()
+  page.set_fill_rgb(0.0, 0.0, 0.0)
+  for i in 0..runs.length() {
+    let r = runs[i]
+    let rx = cx + (r.x.to_double() / total_mod) * cw
+    let rw = (r.w.to_double() / total_mod) * cw
+    m.fill_rect(page, rx, cy, rw, ch)
+  }
+  Ok(())
+}
+
+/// Matches v1 drawBarcodeNoStretch using exact python-barcode natural aspect ratio:
+/// module_width = max(0.12, scale * 0.12), module_height = max(8.0, height * 0.85).
+fn draw_code128_no_stretch(
+  m : CanvasMapper,
+  page : pdf::Page,
+  text : String,
+  cx : Double,
+  cy : Double,
+  max_w : Double,
+  target_h : Double,
+  scale : Int,
+  height : Int,
+) -> Result[Unit, String] {
+  let bc = match barcode::encode_code128(text) {
+    Ok(v) => v
+    Err(e) => return Err("条码生成失败(\{text}): \{e}")
+  }
+  let mod_w_mm = {
+    let v = scale.to_double() * 0.12
+    if v < 0.12 { 0.12 } else { v }
+  }
+  let mod_h_mm = {
+    let v = height.to_double() * 0.85
+    if v < 8.0 { 8.0 } else { v }
+  }
+  let natural_w = bc.width.to_double() * mod_w_mm
+  let natural_h = mod_h_mm
+  let ratio_h = target_h / natural_h
+  let ratio_w = max_w / natural_w
+  let fit = if ratio_h < ratio_w { ratio_h } else { ratio_w }
+  let draw_w = natural_w * fit
+  let draw_h = natural_h * fit
+  let draw_y = cy + (target_h - draw_h) / 2.0
+
+  let runs = bc.runs()
+  let total_mod = bc.width.to_double()
+  page.set_fill_rgb(0.0, 0.0, 0.0)
+  for i in 0..runs.length() {
+    let r = runs[i]
+    let rx = cx + (r.x.to_double() / total_mod) * draw_w
+    let rw = (r.w.to_double() / total_mod) * draw_w
+    m.fill_rect(page, rx, draw_y, rw, draw_h)
+  }
+  Ok(())
+}
+
+/// Draw crisp vector QR code (row-merged black rectangles, border=0, EC=M matching v1).
+fn draw_vector_qr(
+  m : CanvasMapper,
+  page : pdf::Page,
+  text : String,
+  cx : Double,
+  cy : Double,
+  size : Double,
+) -> Result[Unit, String] {
+  let qr = match qrcode::encode(text, qrcode::EcLevel::M) {
+    Ok(v) => v
+    Err(e) => return Err("二维码生成失败: \{e.to_string()}")
+  }
+  let n = qr.width()
+  let mod_sz = size / n.to_double()
+  page.set_fill_rgb(0.0, 0.0, 0.0)
+  for y in 0..n {
+    let mut x = 0
+    while x < n {
+      if qr.get(x, y) {
+        let start = x
+        while x < n && qr.get(x, y) {
+          x += 1
+        }
+        let rx = cx + start.to_double() * mod_sz
+        let ry = cy + y.to_double() * mod_sz
+        let rw = (x - start).to_double() * mod_sz
+        m.fill_rect(page, rx, ry, rw, mod_sz)
+      } else {
+        x += 1
+      }
+    }
+  }
+  Ok(())
+}
+
+// ============================================================================
+// 1:1 Template Drawing — BOX ID (1700 x 2368, margin 90, viewBox 233.93 x 278.11)
+// ============================================================================
+fn draw_box_artwork(
+  doc : pdf::PdfDoc,
+  page : pdf::Page,
+  fonts : PdfFonts,
+  p : model::BoxPayload,
+  compliance : model::Compliance,
+  box_w_pt : Double,
+  box_h_pt : Double,
+) -> Result[Unit, String] {
+  let w = 1700.0
+  let h = 2368.0
+  let margin = 90.0
+  let inner_w = w - margin * 2.0
+  let inner_h = h - margin * 2.0
+  let view_w = 233.93
+  let view_h = 278.11
+  let scale_x = inner_w / view_w
+  let scale_y = inner_h / view_h
+
+  let fit_s = {
+    let sx = box_w_pt / w
+    let sy = box_h_pt / h
+    if sx < sy { sx } else { sy }
+  }
+  let off_x = (box_w_pt - w * fit_s) / 2.0
+  let off_y = (box_h_pt - h * fit_s) / 2.0
+
+  page.save()
+  page.concat_matrix(1.0, 0.0, 0.0, 1.0, off_x, off_y)
+  let m = CanvasMapper::{ w, h, s: fit_s }
+
+  // White background
+  page.set_fill_rgb(1.0, 1.0, 1.0)
+  m.fill_rect(page, 0.0, 0.0, w, h)
+
+  // Helper closures for inner coordinates
+  let ix = fn(vx : Double) -> Double { margin + vx * scale_x }
+  let iy = fn(vy : Double) -> Double { margin + vy * scale_y }
+  let iw = fn(vw : Double) -> Double { vw * scale_x }
+  let ih = fn(vh : Double) -> Double { vh * scale_y }
+
+  // Ink color #231815
+  let ink_r = 35.0 / 255.0
+  let ink_g = 24.0 / 255.0
+  let ink_b = 21.0 / 255.0
+
+  // 4 horizontal separator rules
+  let rule_ys = [46.12, 105.65, 165.18, 224.71]
+  page.set_fill_rgb(ink_r, ink_g, ink_b)
+  for i in 0..rule_ys.length() {
+    m.fill_rect(page, ix(0.0), iy(rule_ys[i]), iw(view_w), ih(1.3))
+  }
+
+  let normal_px = 12.0 * scale_y
+  let vd_px = 10.5 * scale_y
+  let small_px = 10.5 * scale_y
+  let desc_px = 6.8 * scale_y
+  let msd_px = 8.4 * scale_y
+  let rohs_px = 9.2 * scale_y
+
+  // Section 1: BOX barcode + text
+  draw_code128_stretched(m, page, p.box_code, ix(3.58), iy(0.0), iw(168.0 - 3.58), ih(22.68))?
+  page.set_fill_rgb(ink_r, ink_g, ink_b)
+  m.draw_text(doc, page, fonts, "[B]BOX ID:\{p.box_display}", ix(1.41), iy(38.9), normal_px, false, false, false)
+
+  // Section 2: P/N barcode + text + VD + optional desc
+  draw_code128_stretched(m, page, p.pn_code, ix(3.58), iy(56.49), iw(144.31 - 3.58), ih(22.68))?
+  page.set_fill_rgb(ink_r, ink_g, ink_b)
+  let pn_baseline = iy(94.2)
+  m.draw_text(doc, page, fonts, "[P]P/N:\{p.pn_raw}", ix(1.88), pn_baseline, normal_px, false, false, false)
+  m.draw_text(doc, page, fonts, "VD:\{p.vd_text}", ix(166.71), iy(66.71), vd_px, false, false, false)
+
+  if p.desc_raw.length() > 0 {
+    let use_cjk = !is_pure_ascii(p.desc_raw)
+    let desc_line = fit_text_line(doc, fonts, p.desc_raw, iw(160.0), desc_px, !use_cjk, use_cjk)
+    // Match v1 vertical placement between P/N baseline and rule[1] (y=105.65)
+    let pn_bottom = pn_baseline + normal_px * 0.22
+    let min_top = pn_bottom + ih(1.2)
+    let max_bottom = iy(105.65) - ih(0.9)
+    let wanted_base = min_top + desc_px * 0.78
+    let max_base = max_bottom - desc_px * 0.22
+    let desc_base = if wanted_base < max_base { wanted_base } else { max_base }
+    if desc_base > min_top {
+      m.draw_text(doc, page, fonts, desc_line, ix(1.88), desc_base, desc_px, !use_cjk, false, use_cjk)
+    }
+  }
+
+  // Section 3: QTY barcode + text + MSD + RoHS
+  draw_code128_stretched(m, page, p.qty_code, ix(3.58), iy(137.48), iw(82.95 - 3.58), ih(22.68))?
+  page.set_fill_rgb(ink_r, ink_g, ink_b)
+  m.draw_text(doc, page, fonts, "[Q]QTY:\{p.qty_raw}", ix(1.9), iy(126.77), normal_px, false, false, false)
+
+  let msd_text = compliance.msd.display()
+  if msd_text.length() > 0 {
+    m.draw_text(doc, page, fonts, msd_text, ix(231.2), iy(126.3), msd_px, false, true, false)
+  }
+  let rohs_text = compliance.rohs.display()
+  if rohs_text.length() > 0 {
+    m.draw_text(doc, page, fonts, rohs_text, ix(231.2), iy(145.8), rohs_px, true, true, false)
+  }
+
+  // Section 4: MPN barcode + text
+  draw_code128_stretched(m, page, p.mpn_code, ix(3.58), iy(197.01), iw(144.31 - 3.58), ih(22.68))?
+  page.set_fill_rgb(ink_r, ink_g, ink_b)
+  m.draw_text(doc, page, fonts, "[1P]MPN(QVL):\{p.mpn_raw}", ix(1.9), iy(185.3), normal_px, false, false, false)
+
+  // Bottom: Maker + CoO + QR code
+  let maker_cjk = !is_pure_ascii(p.maker_name)
+  m.draw_text(doc, page, fonts, "MAKER NAME: \{p.maker_name}", ix(2.29), iy(249.98), small_px, false, false, maker_cjk)
+  m.draw_text(doc, page, fonts, "(4L)CoO: \{p.coo_text}", ix(0.45), iy(271.34), small_px, false, false, false)
+
+  let qr_min = {
+    let qw = iw(43.2)
+    let qh = ih(43.2)
+    if qw < qh { qw } else { qh }
+  }
+  let qr_size_px = qr_min + 60.0
+  draw_vector_qr(m, page, p.qr_text, ix(168.12), iy(233.9), qr_size_px)?
+
+  page.restore()
+  Ok(())
+}
+
+// ============================================================================
+// 1:1 Template Drawing — P2 (3200 x 2300, margin 130, viewBox 278.11 x 198.0)
+// ============================================================================
+fn draw_p2_artwork(
+  doc : pdf::PdfDoc,
+  page : pdf::Page,
+  fonts : PdfFonts,
+  p : model::P2Payload,
+  compliance : model::Compliance,
+  box_w_pt : Double,
+  box_h_pt : Double,
+) -> Result[Unit, String] {
+  let w = 3200.0
+  let h = 2300.0
+  let margin = 130.0
+  let inner_w = w - margin * 2.0
+  let inner_h = h - margin * 2.0
+  let view_w = 278.11
+  let view_h = 198.0
+  let scale_x = inner_w / view_w
+  let scale_y = inner_h / view_h
+
+  let fit_s = {
+    let sx = box_w_pt / w
+    let sy = box_h_pt / h
+    if sx < sy { sx } else { sy }
+  }
+  let off_x = (box_w_pt - w * fit_s) / 2.0
+  let off_y = (box_h_pt - h * fit_s) / 2.0
+
+  page.save()
+  page.concat_matrix(1.0, 0.0, 0.0, 1.0, off_x, off_y)
+  let m = CanvasMapper::{ w, h, s: fit_s }
+
+  // White background
+  page.set_fill_rgb(1.0, 1.0, 1.0)
+  m.fill_rect(page, 0.0, 0.0, w, h)
+
+  let ix = fn(vx : Double) -> Double { margin + vx * scale_x }
+  let iy = fn(vy : Double) -> Double { margin + vy * scale_y }
+  let iw = fn(vw : Double) -> Double { vw * scale_x }
+  let ih = fn(vh : Double) -> Double { vh * scale_y }
+
+  // Separator rules (#6a6666) respecting QR cut zone (exact match to app.js:2580-2597)
+  let qr_x = 201.5
+  let qr_y = 8.5
+  let qr_sz = 72.5
+  let qr_cut_x = qr_x - 1.8
+  let qr_cut_y = qr_y - 1.8
+  let qr_cut_bottom = qr_cut_y + qr_sz + 3.6
+
+  page.set_fill_rgb(106.0 / 255.0, 102.0 / 255.0, 102.0 / 255.0)
+  let rule_ys = [41.5, 76.8, 112.1, 147.4]
+  let rule_factors = [0.5, 0.5, 1.0, 1.0]
+  for i in 0..rule_ys.length() {
+    let ry = rule_ys[i]
+    let rh = 0.72
+    let mid = ry + rh / 2.0
+    let cuts_qr = mid >= qr_cut_y && mid <= qr_cut_bottom
+    let line_w = if cuts_qr { qr_cut_x * rule_factors[i] } else { view_w * rule_factors[i] }
+    m.fill_rect(page, ix(0.0), iy(ry), iw(line_w), ih(rh))
+  }
+
+  // Barcodes (scale=5, height=26, no stretch)
+  draw_code128_no_stretch(m, page, p.s_code, ix(4.2), iy(19.3), iw(152.0), ih(20.6), 5, 26)?
+  draw_code128_no_stretch(m, page, p.p_code, ix(4.2), iy(54.6), iw(152.0), ih(20.6), 5, 26)?
+  draw_code128_no_stretch(m, page, p.mpn_code, ix(4.2), iy(89.9), iw(152.0), ih(20.6), 5, 26)?
+  draw_code128_no_stretch(m, page, p.date_code, ix(4.2), iy(125.2), iw(70.0), ih(20.6), 5, 26)?
+  draw_code128_no_stretch(m, page, p.lot_code, ix(106.4), iy(125.2), iw(92.0), ih(20.6), 5, 26)?
+  draw_code128_no_stretch(m, page, p.qty_code, ix(4.2), iy(160.5), iw(70.0), ih(20.6), 5, 26)?
+
+  // Ink color #231815
+  page.set_fill_rgb(35.0 / 255.0, 24.0 / 255.0, 21.0 / 255.0)
+  let normal_px = 8.5 * scale_y
+  let small_px = 7.8 * scale_y
+  let msd_px = 9.0 * scale_y
+  let rohs_px = 12.8 * scale_y
+
+  let s_line = fit_text_line(doc, fonts, "(S)P2 : \{p.s_base}", iw(186.0), normal_px, false, false)
+  let p_line = fit_text_line(doc, fonts, "(P)PN : \{p.p_base}", iw(186.0), normal_px, false, false)
+  let mpn_line = fit_text_line(doc, fonts, "(1P)MPN(QVL) : \{p.mpn_base}", iw(186.0), normal_px, false, false)
+  let date_line = fit_text_line(doc, fonts, "(9D)DATE : \{p.date_base}", iw(102.0), normal_px, false, false)
+  let lot_line = fit_text_line(doc, fonts, "(1T)Lot No. : \{p.lot_base}", iw(112.0), normal_px, false, false)
+  let qty_line = fit_text_line(doc, fonts, "(Q)QTY : \{p.qty_base}", iw(98.0), normal_px, false, false)
+
+  m.draw_text(doc, page, fonts, s_line, ix(3.8), iy(16.2), normal_px, false, false, false)
+  m.draw_text(doc, page, fonts, p_line, ix(3.8), iy(51.5), normal_px, false, false, false)
+  m.draw_text(doc, page, fonts, mpn_line, ix(3.8), iy(86.8), normal_px, false, false, false)
+  m.draw_text(doc, page, fonts, date_line, ix(3.8), iy(122.1), normal_px, false, false, false)
+  m.draw_text(doc, page, fonts, lot_line, ix(106.4), iy(122.1), normal_px, false, false, false)
+  m.draw_text(doc, page, fonts, qty_line, ix(3.8), iy(157.4), normal_px, false, false, false)
+
+  let maker_cjk = !is_pure_ascii(p.maker_base)
+  let maker_line = fit_text_line(doc, fonts, "(M)Manufacturer : \{p.maker_base}", iw(132.0), small_px, false, maker_cjk)
+  let coo_line = fit_text_line(doc, fonts, "(4L)CoO : \{p.coo_base}", iw(132.0), small_px, false, false)
+  let ref_line = fit_text_line(doc, fonts, "(R)REF : \{p.ref_base}", iw(160.0), small_px, false, false)
+
+  m.draw_text(doc, page, fonts, maker_line, ix(104.0), iy(157.4), small_px, false, false, maker_cjk)
+  m.draw_text(doc, page, fonts, coo_line, ix(104.0), iy(170.9), small_px, false, false, false)
+  m.draw_text(doc, page, fonts, ref_line, ix(104.0), iy(184.4), small_px, false, false, false)
+
+  let rohs_text = compliance.rohs.display()
+  if rohs_text.length() > 0 {
+    m.draw_text(doc, page, fonts, rohs_text, ix(275.4), iy(167.2), rohs_px, true, true, false)
+  }
+  let msd_text = compliance.msd.display()
+  if msd_text.length() > 0 {
+    m.draw_text(doc, page, fonts, msd_text, ix(275.4), iy(182.0), msd_px, true, true, false)
+  }
+
+  let qr_px = {
+    let qw = iw(qr_sz)
+    let qh = ih(qr_sz)
+    if qw < qh { qw } else { qh }
+  }
+  draw_vector_qr(m, page, p.qr_text, ix(qr_x), iy(qr_y), qr_px)?
+
+  page.restore()
+  Ok(())
+}
+
+// ============================================================================
+// 1:1 Template Drawing — Mini (3000 x 2000, margin 130)
+// ============================================================================
+fn draw_mini_line(
+  doc : pdf::PdfDoc,
+  page : pdf::Page,
+  fonts : PdfFonts,
+  m : CanvasMapper,
+  text : String,
+  cx : Double,
+  cy_baseline : Double,
+  max_w : Double,
+  initial_size : Double,
+) -> Unit {
+  let use_cjk = !is_pure_ascii(text)
+  let mut sz = initial_size
+  while sz > 56.0 {
+    if measure_text_px(doc, fonts, text, sz, !use_cjk, use_cjk) <= max_w {
+      break
+    }
+    sz -= 2.0
+  }
+  let line = fit_text_line(doc, fonts, text, max_w, sz, !use_cjk, use_cjk)
+  m.draw_text(doc, page, fonts, line, cx, cy_baseline, sz, !use_cjk, false, use_cjk)
+}
+
+fn draw_mini_artwork(
+  doc : pdf::PdfDoc,
+  page : pdf::Page,
+  fonts : PdfFonts,
+  p : model::MiniPayload,
+  box_w_pt : Double,
+  box_h_pt : Double,
+) -> Result[Unit, String] {
+  let w = 3000.0
+  let h = 2000.0
+  let margin = 130.0
+  let inner_w = w - margin * 2.0
+  let inner_h = h - margin * 2.0
+
+  let fit_s = {
+    let sx = box_w_pt / w
+    let sy = box_h_pt / h
+    if sx < sy { sx } else { sy }
+  }
+  let off_x = (box_w_pt - w * fit_s) / 2.0
+  let off_y = (box_h_pt - h * fit_s) / 2.0
+
+  page.save()
+  page.concat_matrix(1.0, 0.0, 0.0, 1.0, off_x, off_y)
+  let m = CanvasMapper::{ w, h, s: fit_s }
+
+  // White background
+  page.set_fill_rgb(1.0, 1.0, 1.0)
+  m.fill_rect(page, 0.0, 0.0, w, h)
+
+  // Outer border (#222, lineWidth 3)
+  page.set_stroke_rgb(34.0 / 255.0, 34.0 / 255.0, 34.0 / 255.0)
+  page.set_line_width(m.len(3.0))
+  page.rect(m.x(margin), m.y_pt(margin + inner_h), m.len(inner_w), m.len(inner_h))
+  page.stroke()
+
+  let section1_h = inner_h * 0.50
+  let section2_h = inner_h * 0.18
+  let section3_h = inner_h - section1_h - section2_h
+  let split1_y = margin + section1_h
+  let split2_y = split1_y + section2_h
+
+  // Horizontal divider at split1_y (lineWidth 2)
+  page.set_line_width(m.len(2.0))
+  page.move_to(m.x(margin), m.y_pt(split1_y))
+  page.line_to(m.x(margin + inner_w), m.y_pt(split1_y))
+  page.stroke()
+
+  // Text & PN barcode (#111)
+  page.set_fill_rgb(17.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0)
+  draw_mini_line(doc, page, fonts, m, "(P)PN : \{p.pn}", margin + 70.0, margin + section1_h * 0.33, inner_w - 140.0, 152.0)
+
+  draw_code128_no_stretch(
+    m,
+    page,
+    p.pn,
+    margin + 70.0,
+    margin + section1_h * 0.46,
+    inner_w - 140.0,
+    section1_h * 0.42,
+    6,
+    22,
+  )?
+
+  page.set_fill_rgb(17.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0)
+  draw_mini_line(doc, page, fonts, m, "(Q)QTY:\{p.qty}", margin + 70.0, split1_y + section2_h * 0.68, inner_w - 140.0, 144.0)
+  draw_mini_line(doc, page, fonts, m, "(1P)MPN(QVL) : \{p.mpn}", margin + 70.0, split2_y + section3_h * 0.60, inner_w - 140.0, 142.0)
+
+  page.restore()
+  Ok(())
+}
+
+fn draw_item_in_box(
+  doc : pdf::PdfDoc,
+  page : pdf::Page,
+  fonts : PdfFonts,
+  item : LabelItem,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  rotation_deg : Int,
+) -> Result[Unit, String] {
+  let rot = ((rotation_deg % 360) + 360) % 360
+  page.save()
+  let cx = x + w / 2.0
+  let cy = y + h / 2.0
+  page.concat_matrix(1.0, 0.0, 0.0, 1.0, cx, cy)
+  let (inner_w, inner_h) = match rot {
+    90 => {
+      page.concat_matrix(0.0, 1.0, -1.0, 0.0, 0.0, 0.0)
+      (h, w)
+    }
+    180 => {
+      page.concat_matrix(-1.0, 0.0, 0.0, -1.0, 0.0, 0.0)
+      (w, h)
+    }
+    270 => {
+      page.concat_matrix(0.0, -1.0, 1.0, 0.0, 0.0, 0.0)
+      (h, w)
+    }
+    _ => (w, h)
+  }
+  page.concat_matrix(1.0, 0.0, 0.0, 1.0, -inner_w / 2.0, -inner_h / 2.0)
+
+  let res = match item {
+    Box(p, comp) => draw_box_artwork(doc, page, fonts, p, comp, inner_w, inner_h)
+    P2(p, comp) => draw_p2_artwork(doc, page, fonts, p, comp, inner_w, inner_h)
+    Mini(p) => draw_mini_artwork(doc, page, fonts, p, inner_w, inner_h)
+  }
+  page.restore()
+  res
+}
+
+// ============================================================================
+// Public Export APIs: Thermal PDF, A4 Multi-Page PDF, Raster PNG, ZIP Archive
+// ============================================================================
+
+/// Build a continuous multi-page vector PDF sized for a thermal label printer.
+pub fn build_thermal_pdf(
+  items : Array[LabelItem],
+  opts : ThermalOptions,
+  font_pack : FontPack,
+) -> Result[Bytes, String] {
+  if items.length() == 0 {
+    return Err("至少需要一条标签数据才能导出热敏 PDF")
+  }
+  if opts.width_mm <= 0.0 || opts.height_mm <= 0.0 {
+    return Err("热敏纸尺寸必须大于 0")
+  }
+  let doc = pdf::PdfDoc::new()
+  doc.set_title("Thermal Labels")
+  doc.set_producer("物料箱标生成器 v2")
+  let fonts = register_fonts(doc, font_pack)?
+
+  let page_w = opts.width_mm * MM_TO_PT
+  let page_h = opts.height_mm * MM_TO_PT
+  let off_x = opts.offset_x_mm * MM_TO_PT
+  // Positive offset_y_mm moves label down visually (minus in PDF Y-up)
+  let off_y = -opts.offset_y_mm * MM_TO_PT
+
+  for i in 0..items.length() {
+    let page = pdf::Page::new(page_w, page_h)
+    draw_item_in_box(doc, page, fonts, items[i], off_x, off_y, page_w, page_h, opts.rotation_deg)?
+    match doc.add_page(page) {
+      Ok(_) => ()
+      Err(e) => return Err("添加 PDF 页面失败: \{e.to_string()}")
+    }
+  }
+  match doc.encode() {
+    Ok(bytes) => Ok(bytes)
+    Err(e) => Err("编码热敏 PDF 失败: \{e.to_string()}")
+  }
+}
+
+/// Build a single continuous multi-page A4 imposition vector PDF (all items in one PDF!).
+pub fn build_a4_pdf(
+  kind : model::TemplateKind,
+  items : Array[LabelItem],
+  opts : A4Options,
+  font_pack : FontPack,
+) -> Result[Bytes, String] {
+  if items.length() == 0 {
+    return Err("至少需要一条标签数据才能导出 A4 PDF")
+  }
+  let grid = kind.a4_grid()
+  let cap = grid.capacity()
+  let cell_w = grid.cell_width_mm * MM_TO_PT
+  let cell_h = grid.cell_height_mm * MM_TO_PT
+  let left_margin = (A4_WIDTH_PT - grid.columns.to_double() * cell_w) / 2.0 + opts.offset_x_mm * MM_TO_PT
+  let bottom_margin = (A4_HEIGHT_PT - grid.rows.to_double() * cell_h) / 2.0 - opts.offset_y_mm * MM_TO_PT
+  let rot = if grid.rotate_90_ccw { 90 } else { 0 }
+
+  let doc = pdf::PdfDoc::new()
+  doc.set_title("\{kind.display_name()} A4 Labels")
+  doc.set_producer("物料箱标生成器 v2")
+  let fonts = register_fonts(doc, font_pack)?
+
+  let total = items.length()
+  let mut page_start = 0
+  while page_start < total {
+    let page = pdf::Page::new(A4_WIDTH_PT, A4_HEIGHT_PT)
+    if opts.draw_grid {
+      page.set_stroke_rgb(0.72, 0.72, 0.72)
+      page.set_line_width(0.18 * MM_TO_PT)
+      for r in 0..grid.rows {
+        let cell_y = bottom_margin + (grid.rows - 1 - r).to_double() * cell_h
+        for c in 0..grid.columns {
+          let cell_x = left_margin + c.to_double() * cell_w
+          page.rect(cell_x, cell_y, cell_w, cell_h)
+          page.stroke()
+        }
+      }
+    }
+
+    let page_end = {
+      let e = page_start + cap
+      if e < total { e } else { total }
+    }
+    for idx in page_start..page_end {
+      let local_idx = idx - page_start
+      let r = local_idx / grid.columns
+      let c = local_idx % grid.columns
+      let cell_x = left_margin + c.to_double() * cell_w
+      let cell_y = bottom_margin + (grid.rows - 1 - r).to_double() * cell_h
+      draw_item_in_box(doc, page, fonts, items[idx], cell_x, cell_y, cell_w, cell_h, rot)?
+    }
+
+    match doc.add_page(page) {
+      Ok(_) => ()
+      Err(e) => return Err("添加 A4 PDF 页面失败: \{e.to_string()}")
+    }
+    page_start = page_end
+  }
+
+  match doc.encode() {
+    Ok(bytes) => Ok(bytes)
+    Err(e) => Err("编码 A4 PDF 失败: \{e.to_string()}")
+  }
+}
+
+pub fn natural_pixel_size(kind : model::TemplateKind) -> (Int, Int) {
+  match kind {
+    Box => (1700, 2368)
+    P2 => (3200, 2300)
+    Mini => (3000, 2000)
+  }
+}
+
+/// Rasterize one label to RGBA8 Pixmap at the exact requested pixel size (or natural v1 resolution).
+pub fn render_label_pixmap(
+  item : LabelItem,
+  target_w : Int,
+  target_h : Int,
+  font_pack : FontPack,
+) -> Result[folio_render::Pixmap, String] {
+  if target_w <= 0 || target_h <= 0 {
+    return Err("输出图像尺寸必须大于 0")
+  }
+  let doc = pdf::PdfDoc::new()
+  let fonts = register_fonts(doc, font_pack)?
+  // Use 0.5x pt page and render at 2.0x scale (or 1 pt = 1 px directly at scale 1.0)
+  let page = pdf::Page::new(target_w.to_double(), target_h.to_double())
+  draw_item_in_box(doc, page, fonts, item, 0.0, 0.0, target_w.to_double(), target_h.to_double(), 0)?
+  match doc.add_page(page) {
+    Ok(_) => ()
+    Err(e) => return Err("添加预览页失败: \{e.to_string()}")
+  }
+  let pdf_bytes = match doc.encode() {
+    Ok(b) => b
+    Err(e) => return Err("编码单页 PDF 失败: \{e.to_string()}")
+  }
+  let fdoc = match folio::open(pdf_bytes, None, folio::Limits::default()) {
+    Ok(d) => d
+    Err(e) => return Err("folio 打开 PDF 失败: \{folio::error_category(e)}")
+  }
+  let ropts = folio_render::RenderOptions::{ x_scale: 1.0, y_scale: 1.0, background: 0xFFFFFFFFU }
+  let res = folio::render(fdoc, 0, ropts)
+  folio::close(fdoc)
+  match res {
+    Ok(pm) => Ok(pm)
+    Err(e) => Err("folio 渲染失败: \{folio::error_category(e)}")
+  }
+}
+
+/// Render one label to an opaque PNG at natural v1 resolution (or custom width/height).
+pub fn render_label_png(
+  item : LabelItem,
+  font_pack : FontPack,
+  width~ : Int = 0,
+  height~ : Int = 0,
+) -> Result[Bytes, String] {
+  let (nat_w, nat_h) = natural_pixel_size(item.kind())
+  let w = if width > 0 { width } else { nat_w }
+  let h = if height > 0 { height } else { nat_h }
+  let pm = render_label_pixmap(item, w, h, font_pack)?
+  match png::encode_rgba(pm.width, pm.height, pm.data) {
+    Ok(b) => Ok(b)
+    Err(e) => Err("PNG 编码失败: \{e.to_string()}")
+  }
+}
+
+/// Build a ZIP archive containing one high-resolution PNG per label with deduplicated filenames.
+pub fn build_png_zip(
+  items : Array[LabelItem],
+  font_pack : FontPack,
+  width~ : Int = 0,
+  height~ : Int = 0,
+) -> Result[Bytes, String] {
+  if items.length() == 0 {
+    return Err("至少需要一条标签数据才能导出 ZIP")
+  }
+  let chunks : Array[Bytes] = []
+  let mut total_len = 0
+  let writer = zip::ZipStreamWriter::new(fn(chunk : Bytes) -> Result[Unit, String] {
+    chunks.push(chunk)
+    total_len += chunk.length()
+    Ok(())
+  })
+
+  let seen : Map[String, Int] = Map::new()
+  for i in 0..items.length() {
+    let item = items[i]
+    let png_bytes = render_label_png(item, font_pack, width=width, height=height)?
+    let stem = item.export_stem()
+    let base_name = "\{stem}.png"
+    let filename = match seen.get(base_name) {
+      None => {
+        seen.set(base_name, 1)
+        base_name
+      }
+      Some(cnt) => {
+        let mut next = cnt
+        let mut cand = "\{stem}-\{next}.png"
+        while seen.contains(cand) {
+          next += 1
+          cand = "\{stem}-\{next}.png"
+        }
+        seen.set(base_name, next + 1)
+        seen.set(cand, 1)
+        cand
+      }
+    }
+    match writer.add_file(filename, png_bytes) {
+      Ok(_) => ()
+      Err(e) => return Err("写入 ZIP 失败(\{filename}): \{e.to_string()}")
+    }
+  }
+  match writer.finish() {
+    Ok(_) => ()
+    Err(e) => return Err("封存 ZIP 失败: \{e.to_string()}")
+  }
+
+  let out = Bytes::new(total_len)
+  let mut off = 0
+  for i in 0..chunks.length() {
+    let c = chunks[i]
+    c.blit_to(out, 0, off, c.length())
+    off += c.length()
+  }
+  Ok(out)
+}

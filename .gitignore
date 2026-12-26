@@ -1,29 +1,7 @@
 .DS_Store
-node_modules
-.next
-.turbo
-.vercel
-coverage
-dist
-build
-tmp
-*.log
-*.pem
-.env
-.env.*
-!单文件版本/build/
-!单文件版本/build/build_windows.bat
-!单文件版本/build/build_macos.sh
-!单文件版本/build/icons/
-!单文件版本/build/icons/**
-
-# Python runtime/cache artifacts
-**/__pycache__/
-*.py[cod]
-
-# Single-file version: keep build scripts/icons, ignore generated outputs
-单文件版本/build/pyinstaller/
-单文件版本/build/dmg-stage/
-单文件版本/build/*.spec
-单文件版本/build/verify-*.png
-单文件版本/build/icons/.DS_Store
+out/
+dist/
+build/
+*.db
+*.db-wal
+*.db-shm

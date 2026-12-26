@@ -1,0 +1,58 @@
+test "code128 roundtrip on all real label samples" {
+  let samples = [
+    "BB359111432000001",
+    "P271061220106",
+    "Q10000",
+    "1PRC0402FR-0722RL",
+    "S359111504001FA",
+    "9D1504",
+    "1T150411A",
+    "271061220106",
+    "42",
+    "A",
+    "0000",
+    "ABC-12345678-XYZ/01",
+  ]
+  for i in 0..samples.length() {
+    let s = samples[i]
+    let bc = match encode_code128(s) {
+      Ok(v) => v
+      Err(e) => panic("encode failed for \{s}: \{e}")
+    }
+    let decoded = match decode_code128(bc.modules) {
+      Ok(v) => v
+      Err(e) => panic("decode failed for \{s}: \{e}")
+    }
+    if decoded != s {
+      panic("roundtrip mismatch: expected=\{s} got=\{decoded}")
+    }
+    let runs = bc.runs()
+    if runs.length() < 6 {
+      panic("expected at least 6 bar runs for \{s}")
+    }
+    // Verify runs reconstruct exact module array
+    let rebuilt = FixedArray::make(bc.width, 0.to_byte())
+    for r in 0..runs.length() {
+      let run = runs[r]
+      for x in run.x..(run.x + run.w) {
+        rebuilt[x] = 1.to_byte()
+      }
+    }
+    for k in 0..bc.width {
+      if rebuilt[k] != bc.modules[k] {
+        panic("runs reconstruction mismatch at \{k}")
+      }
+    }
+  }
+}
+
+test "code128 rejects empty and non-ascii characters" {
+  match encode_code128("") {
+    Ok(_) => panic("empty should fail")
+    Err(_) => ()
+  }
+  match encode_code128("厚膜电阻") {
+    Ok(_) => panic("non-ascii should fail")
+    Err(_) => ()
+  }
+}

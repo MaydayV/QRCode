@@ -1,0 +1,13 @@
+[package]
+name = "render"
+version = "2.0.0"
+
+[dependencies]
+model = { path = "../model" }
+barcode = { path = "../barcode" }
+pdf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "pdf-v0.4.1", subdir = "packages/pdf", version = "0.4.1", registry = "https://github.com/AFK-surf/pion-packages.git" }
+qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.2.0", subdir = "packages/qrcode", version = "0.2.0", registry = "https://github.com/AFK-surf/pion-packages.git" }
+png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.6", subdir = "packages/png", version = "0.1.6", registry = "https://github.com/AFK-surf/pion-packages.git" }
+zip = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "zip-v0.2.4", subdir = "packages/zip", version = "0.2.4", registry = "https://github.com/AFK-surf/pion-packages.git" }
+folio = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "folio-v0.1.10", subdir = "packages/folio", version = "0.1.10", registry = "https://github.com/AFK-surf/pion-packages.git" }
+folio_render = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "folio_render-v0.1.10", subdir = "packages/folio_render", version = "0.1.10", registry = "https://github.com/AFK-surf/pion-packages.git" }

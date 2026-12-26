@@ -1,0 +1,517 @@
+// Pure domain model for Material Box / P2 / Mini labels.
+// Zero IO dependencies so it is reusable from both render workers and GUI render thread.
+
+pub enum TemplateKind {
+  Box
+  P2
+  Mini
+}
+
+pub fn TemplateKind::code(self : TemplateKind) -> String {
+  match self {
+    Box => "box"
+    P2 => "p2"
+    Mini => "mini"
+  }
+}
+
+pub fn TemplateKind::display_name(self : TemplateKind) -> String {
+  match self {
+    Box => "BOX ID"
+    P2 => "P2"
+    Mini => "普通小标签"
+  }
+}
+
+/// Physical size in millimeters for a single thermal label (natural artwork orientation).
+pub val struct LabelSizeMm {
+  pub width_mm : Double
+  pub height_mm : Double
+}
+
+/// Fixed A4 imposition grid specification (1:1 parity with v1 pdf_export.py).
+pub val struct A4GridSpec {
+  pub columns : Int
+  pub rows : Int
+  pub cell_width_mm : Double
+  pub cell_height_mm : Double
+  pub rotate_90_ccw : Bool
+}
+
+pub fn A4GridSpec::capacity(self : A4GridSpec) -> Int {
+  self.columns * self.rows
+}
+
+pub fn TemplateKind::thermal_size_mm(self : TemplateKind) -> LabelSizeMm {
+  match self {
+    // BOX artwork is portrait (1700x2368), natural 60x100mm (or rotated 90° for 100x60mm roll)
+    Box => LabelSizeMm::{ width_mm: 60.0, height_mm: 100.0 }
+    P2 => LabelSizeMm::{ width_mm: 50.0, height_mm: 30.0 }
+    Mini => LabelSizeMm::{ width_mm: 60.0, height_mm: 40.0 }
+  }
+}
+
+pub fn TemplateKind::a4_grid(self : TemplateKind) -> A4GridSpec {
+  match self {
+    Box => A4GridSpec::{ columns: 2, rows: 4, cell_width_mm: 100.0, cell_height_mm: 60.0, rotate_90_ccw: true }
+    P2 => A4GridSpec::{ columns: 4, rows: 8, cell_width_mm: 50.0, cell_height_mm: 30.0, rotate_90_ccw: false }
+    Mini => A4GridSpec::{ columns: 3, rows: 7, cell_width_mm: 60.0, cell_height_mm: 40.0, rotate_90_ccw: false }
+  }
+}
+
+pub enum MsdLevel {
+  None
+  Level0
+  Level2
+  Level3
+  Level5
+}
+
+pub fn MsdLevel::display(self : MsdLevel) -> String {
+  match self {
+    None => ""
+    Level0 => "MSD: 0"
+    Level2 => "MSD: 2"
+    Level3 => "MSD: 3"
+    Level5 => "MSD: 5"
+  }
+}
+
+pub enum RohsLevel {
+  None
+  Rohs
+  NonRohs
+  Exempt
+}
+
+pub fn RohsLevel::display(self : RohsLevel) -> String {
+  match self {
+    None => ""
+    Rohs => "ROHS"
+    NonRohs => "NON-ROHS"
+    Exempt => "EXEMPT"
+  }
+}
+
+pub val struct Compliance {
+  pub msd : MsdLevel
+  pub rohs : RohsLevel
+}
+
+pub fn Compliance::empty() -> Compliance {
+  Compliance::{ msd: MsdLevel::None, rohs: RohsLevel::None }
+}
+
+pub struct BoxRow {
+  pub box_id : String
+  pub pn : String
+  pub qty : String
+  pub mpn : String
+  pub maker : String
+  pub coo : String
+  pub desc : String
+  pub vd_override : String
+}
+
+pub struct P2Row {
+  pub s : String
+  pub p : String
+  pub qty : String
+  pub mpn : String
+  pub date : String
+  pub lot : String
+  pub maker : String
+  pub coo : String
+  pub ref_code : String
+}
+
+pub struct MiniRow {
+  pub pn : String
+  pub qty : String
+  pub mpn : String
+}
+
+pub struct BoxPayload {
+  pub box_raw : String
+  pub box_code : String
+  pub box_display : String
+  pub pn_raw : String
+  pub pn_code : String
+  pub qty_raw : String
+  pub qty_code : String
+  pub mpn_raw : String
+  pub mpn_code : String
+  pub vd_text : String
+  pub maker_name : String
+  pub coo_text : String
+  pub four_l_code : String
+  pub desc_raw : String
+  pub qr_text : String
+  pub pill_text : String
+  pub export_stem : String
+}
+
+pub struct P2Payload {
+  pub s_base : String
+  pub s_code : String
+  pub p_base : String
+  pub p_code : String
+  pub qty_base : String
+  pub qty_code : String
+  pub mpn_base : String
+  pub mpn_code : String
+  pub date_base : String
+  pub date_code : String
+  pub lot_base : String
+  pub lot_code : String
+  pub maker_base : String
+  pub coo_base : String
+  pub coo_code : String
+  pub ref_base : String
+  pub ref_code : String
+  pub qr_text : String
+  pub pill_text : String
+  pub export_stem : String
+}
+
+pub struct MiniPayload {
+  pub pn : String
+  pub qty : String
+  pub mpn : String
+  pub pill_text : String
+  pub export_stem : String
+}
+
+pub fn ascii_upper(s : String) -> String {
+  let n = s.length()
+  let out = Bytes::new(n)
+  for i in 0..n {
+    let b = s.code_unit_at(i)
+    let c = if b >= 97 && b <= 122 { b - 32 } else { b }
+    out.write_u8(i, c)
+  }
+  out.to_string()
+}
+
+pub fn sanitize_digits(s : String, max_len : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut count = 0
+  for i in 0..s.length() {
+    let b = s.code_unit_at(i)
+    if b >= 48 && b <= 57 {
+      if count < max_len {
+        let one = Bytes::new(1)
+        one.write_u8(0, b)
+        sb.write_string(one.to_string())
+        count += 1
+      }
+    }
+  }
+  sb.to_string()
+}
+
+pub fn is_code128_ascii(s : String) -> Bool {
+  if s.length() == 0 {
+    return false
+  }
+  for i in 0..s.length() {
+    let b = s.code_unit_at(i)
+    if b < 32 || b > 126 {
+      return false
+    }
+  }
+  true
+}
+
+/// Normalize invisible control/format characters and typographic dashes/quotes
+/// for barcode fields (matches v1 normalize_code128_text / normalizeBarcodeText).
+pub fn normalize_barcode_text(raw : String) -> String {
+  let s = raw
+  .replace("–", "-")
+  .replace("—", "-")
+  .replace("−", "-")
+  .replace("‐", "-")
+  .replace("‑", "-")
+  .replace("“", "\"")
+  .replace("”", "\"")
+  .replace("‘", "'")
+  .replace("’", "'")
+  .replace("\u{FEFF}", "")
+  .replace("\u{200B}", "")
+  .replace("\u{200C}", "")
+  .replace("\u{200D}", "")
+  .replace("\u{200E}", "")
+  .replace("\u{200F}", "")
+  .replace("\u{2060}", "")
+  let trimmed = s.trim()
+  let n = trimmed.length()
+  let buf : Array[Byte] = Array::with_capacity(n)
+  for i in 0..n {
+    let b = trimmed.code_unit_at(i)
+    if b >= 32 && b != 127 {
+      buf.push(b.to_byte())
+    }
+  }
+  let out = Bytes::new(buf.length())
+  for i in 0..buf.length() {
+    out.write_u8(i, buf[i].to_int())
+  }
+  out.to_string().trim()
+}
+
+/// Strip an optional case-insensitive prefix (e.g., "S", "1P", "9D", "4L").
+pub fn strip_code_prefix(raw : String, prefix : String) -> String {
+  let s = raw.trim()
+  if s.length() == 0 || prefix.length() == 0 {
+    return s
+  }
+  let upper_s = ascii_upper(s)
+  let upper_p = ascii_upper(prefix)
+  if upper_s.starts_with(upper_p) {
+    return s.slice(prefix.length(), s.length()).trim()
+  }
+  s
+}
+
+fn replace_first(s : String, target : String, replacement : String) -> String {
+  let idx = s.index_of(target)
+  if idx < 0 {
+    return s
+  }
+  s.slice(0, idx) + replacement + s.slice(idx + target.length(), s.length())
+}
+
+fn strip_whitespace(s : String) -> String {
+  let buf : Array[Byte] = Array::with_capacity(s.length())
+  for i in 0..s.length() {
+    let b = s.code_unit_at(i)
+    if b != 32 && b != 9 && b != 10 && b != 13 {
+      buf.push(b.to_byte())
+    }
+  }
+  let out = Bytes::new(buf.length())
+  for i in 0..buf.length() {
+    out.write_u8(i, buf[i].to_int())
+  }
+  out.to_string()
+}
+
+pub fn derive_vd(box_raw : String) -> String {
+  let digits = sanitize_digits(box_raw, 6)
+  if digits.length() > 0 {
+    return digits
+  }
+  let n = box_raw.length()
+  let take = if n < 6 { n } else { 6 }
+  box_raw.slice(0, take)
+}
+
+pub fn sanitize_filename_stem(raw : String, fallback : String) -> String {
+  let s = raw.trim()
+  if s.length() == 0 {
+    return fallback
+  }
+  let sb = StringBuilder::with_capacity(s.length())
+  for i in 0..s.length() {
+    let b = s.code_unit_at(i)
+    let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46
+    if ok {
+      let one = Bytes::new(1)
+      one.write_u8(0, b)
+      sb.write_string(one.to_string())
+    } else {
+      sb.write_string("_")
+    }
+  }
+  let res = sb.to_string().trim()
+  if res.length() == 0 { fallback } else { res }
+}
+
+pub fn build_box_payload(row : BoxRow, row_index : Int) -> Result[BoxPayload, String] {
+  let box_raw = normalize_barcode_text(row.box_id)
+  let pn_raw = normalize_barcode_text(row.pn)
+  let qty_raw = normalize_barcode_text(row.qty)
+  let mpn_raw = normalize_barcode_text(row.mpn)
+  let maker_raw = row.maker.trim()
+  let four_l_value = ascii_upper(row.coo.trim())
+  let desc_raw = row.desc.trim()
+  let vd_fixed = sanitize_digits(row.vd_override, 6)
+
+  if box_raw.length() == 0 || pn_raw.length() == 0 || qty_raw.length() == 0 || mpn_raw.length() == 0 {
+    return Err("第 \{row_index + 1} 行缺少必填项（BOX ID / P/N / QTY / MPN）")
+  }
+  if !is_code128_ascii(box_raw) {
+    return Err("第 \{row_index + 1} 行 BOX ID 包含不支持的条码字符")
+  }
+  if !is_code128_ascii(pn_raw) {
+    return Err("第 \{row_index + 1} 行 P/N 包含不支持的条码字符")
+  }
+  if !is_code128_ascii(qty_raw) {
+    return Err("第 \{row_index + 1} 行 QTY 包含不支持的条码字符")
+  }
+  if !is_code128_ascii(mpn_raw) {
+    return Err("第 \{row_index + 1} 行 MPN (QVL) 不支持中文或非法字符")
+  }
+
+  let box_code = "BB\{box_raw}"
+  let box_display = replace_first(box_code, "BB", "B")
+  let pn_code = "P\{pn_raw}"
+  let qty_code = "Q\{qty_raw}"
+  let mpn_code = "1P\{mpn_raw}"
+  let four_l_code = if four_l_value.length() > 0 { "4L\{four_l_value}" } else { "" }
+  let vd_text = if vd_fixed.length() > 0 { vd_fixed } else { derive_vd(box_raw) }
+  let maker_name = if maker_raw.length() > 0 { maker_raw } else { "MAKER" }
+  let coo_text = if four_l_value.length() > 0 { four_l_value } else { "N/A" }
+
+  let qr_text = if four_l_code.length() > 0 {
+    "\{box_code}||\{pn_code}||\{qty_code}||\{mpn_code}||\{four_l_code}"
+  } else {
+    "\{box_code}||\{pn_code}||\{qty_code}||\{mpn_code}"
+  }
+  let pill_coo = if four_l_code.length() > 0 { four_l_code } else { "N/A" }
+  let pill_text = "\{box_code}||\{pn_code}||\{qty_code}||\{mpn_code}||\{pill_coo}||\{maker_name}"
+  let export_stem = sanitize_filename_stem("\{box_raw}_\{pn_raw}", "box-\{row_index + 1}")
+
+  Ok(BoxPayload::{
+    box_raw,
+    box_code,
+    box_display,
+    pn_raw,
+    pn_code,
+    qty_raw,
+    qty_code,
+    mpn_raw,
+    mpn_code,
+    vd_text,
+    maker_name,
+    coo_text,
+    four_l_code,
+    desc_raw,
+    qr_text,
+    pill_text,
+    export_stem,
+  })
+}
+
+pub fn build_p2_payload(row : P2Row, row_index : Int) -> Result[P2Payload, String] {
+  let s_base = strip_code_prefix(ascii_upper(normalize_barcode_text(row.s)), "S")
+  let p_base = strip_code_prefix(normalize_barcode_text(row.p), "P")
+  let qty_base = strip_code_prefix(normalize_barcode_text(row.qty), "Q")
+  let mpn_base = strip_code_prefix(normalize_barcode_text(row.mpn), "1P")
+  let date_base = strip_code_prefix(normalize_barcode_text(row.date), "9D")
+  let lot_base = strip_code_prefix(ascii_upper(normalize_barcode_text(row.lot)), "1T")
+  let maker_base = row.maker.trim()
+  let coo_base = strip_code_prefix(ascii_upper(row.coo.trim()), "4L")
+  let ref_base = strip_code_prefix(ascii_upper(row.ref_code.trim()), "R")
+
+  if s_base.length() == 0 || p_base.length() == 0 || qty_base.length() == 0 || mpn_base.length() == 0 || date_base.length() == 0 || lot_base.length() == 0 || maker_base.length() == 0 || coo_base.length() == 0 || ref_base.length() == 0 {
+    return Err("第 \{row_index + 1} 行缺少必填项（P2 / PN / QTY / MPN / DATE / Lot / Manufacturer / 4L / REF）")
+  }
+  if date_base.length() != 4 || sanitize_digits(date_base, 4).length() != 4 {
+    return Err("第 \{row_index + 1} 行 DATE 必须为固定 4 位数字（例如 1504）")
+  }
+  if !is_code128_ascii(s_base) || !is_code128_ascii(p_base) || !is_code128_ascii(qty_base) || !is_code128_ascii(mpn_base) || !is_code128_ascii(lot_base) {
+    return Err("第 \{row_index + 1} 行条码字段包含不支持的字符（不能含中文）")
+  }
+
+  let s_code = "S\{s_base}"
+  let p_code = "P\{p_base}"
+  let mpn_code = "1P\{mpn_base}"
+  let date_code = "9D\{date_base}"
+  let lot_code = "1T\{lot_base}"
+  let qty_code = "Q\{qty_base}"
+  let coo_code = "4L\{coo_base}"
+  let ref_code = "R\{ref_base}"
+  let maker_qr = "M\{strip_whitespace(ascii_upper(maker_base))}"
+
+  let qr_text = "\{s_code}||\{p_code}||\{mpn_code}||\{date_code}||\{lot_code}||\{qty_code}||\{maker_qr}||\{coo_code}||\{ref_code}"
+  let export_stem = sanitize_filename_stem(s_base, "p2-\{row_index + 1}")
+
+  Ok(P2Payload::{
+    s_base,
+    s_code,
+    p_base,
+    p_code,
+    qty_base,
+    qty_code,
+    mpn_base,
+    mpn_code,
+    date_base,
+    date_code,
+    lot_base,
+    lot_code,
+    maker_base,
+    coo_base,
+    coo_code,
+    ref_base,
+    ref_code,
+    qr_text,
+    pill_text: qr_text,
+    export_stem,
+  })
+}
+
+pub fn build_mini_payload(row : MiniRow, row_index : Int) -> Result[MiniPayload, String] {
+  let pn = normalize_barcode_text(row.pn)
+  let qty = row.qty.trim()
+  let mpn = row.mpn.trim()
+  if pn.length() == 0 || qty.length() == 0 || mpn.length() == 0 {
+    return Err("第 \{row_index + 1} 行缺少必填项（PN / QTY / MPN）")
+  }
+  if !is_code128_ascii(pn) {
+    return Err("第 \{row_index + 1} 行 PN 包含不支持的条码字符")
+  }
+  let pill_text = "\{pn}||\{qty}||\{mpn}"
+  let export_stem = sanitize_filename_stem(pn, "mini-\{row_index + 1}")
+  Ok(MiniPayload::{ pn, qty, mpn, pill_text, export_stem })
+}
+
+// Sequence tail parser & builder (1:1 parity with v1 code_registry.py)
+
+pub val struct SerialTail {
+  pub prefix : String
+  pub number : Int64
+  pub width : Int
+}
+
+pub fn parse_serial_tail(raw : String) -> Result[SerialTail, String] {
+  let s = raw.trim()
+  let n = s.length()
+  if n == 0 {
+    return Err("serial 不能为空")
+  }
+  let mut split = n
+  while split > 0 {
+    let b = s.code_unit_at(split - 1)
+    if b >= 48 && b <= 57 {
+      split -= 1
+    } else {
+      break
+    }
+  }
+  if split == n {
+    return Err("serial 末尾必须包含数字")
+  }
+  let prefix = s.slice(0, split)
+  let num_str = s.slice(split, n)
+  let num = match num_str.to_int64() {
+    Some(v) => v
+    None => return Err("serial 末尾数字超出范围")
+  }
+  Ok(SerialTail::{ prefix, number: num, width: n - split })
+}
+
+pub fn build_serial_value(prefix : String, number : Int64, width : Int) -> String {
+  let num_str = number.to_string()
+  if width <= num_str.length() {
+    return "\{prefix}\{num_str}"
+  }
+  let pad = width - num_str.length()
+  let sb = StringBuilder::with_capacity(prefix.length() + width)
+  sb.write_string(prefix)
+  for _ in 0..pad {
+    sb.write_string("0")
+  }
+  sb.write_string(num_str)
+  sb.to_string()
+}

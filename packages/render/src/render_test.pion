@@ -1,0 +1,197 @@
+import "png"
+import "zip"
+import "folio"
+import "model"
+import "qrcode"
+import "folio_render"
+fn rgba_to_luma_imm(pm : folio_render::Pixmap) -> ImmBytes {
+  let pixels = pm.width * pm.height
+  let gray = Bytes::new(pixels)
+  for i in 0..pixels {
+    let off = i * 4
+    let r = pm.data[off].to_int()
+    let g = pm.data[off + 1].to_int()
+    let b = pm.data[off + 2].to_int()
+    let y = (r * 77 + g * 150 + b * 29) >> 8
+    gray.write_u8(i, y)
+  }
+  gray.take_imm()
+}
+
+fn crop_luma_region(pm : folio_render::Pixmap, x0 : Int, y0 : Int, rw : Int, rh : Int) -> qrcode::LumaFrame {
+  let gray = Bytes::new(rw * rh)
+  for ry in 0..rh {
+    let sy = y0 + ry
+    for rx in 0..rw {
+      let sx = x0 + rx
+      let off = (sy * pm.width + sx) * 4
+      let r = pm.data[off].to_int()
+      let g = pm.data[off + 1].to_int()
+      let b = pm.data[off + 2].to_int()
+      let y = (r * 77 + g * 150 + b * 29) >> 8
+      gray.write_u8(ry * rw + rx, y)
+    }
+  }
+  qrcode::LumaFrame::from_packed(gray.take_imm(), rw, rh)
+}
+
+fn sample_box_item() -> LabelItem {
+  let row = model::BoxRow::{
+    box_id: "359111432000001",
+    pn: "271061220106",
+    qty: "10000",
+    mpn: "RC0402FR-0722RL",
+    maker: "YAGEO",
+    coo: "TW",
+    desc: "TF-RES 0402 22ohm 1%",
+    vd_override: "35911",
+  }
+  let p = match model::build_box_payload(row, 0) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  LabelItem::Box(p, model::Compliance::{ msd: model::MsdLevel::Level0, rohs: model::RohsLevel::Rohs })
+}
+
+fn sample_p2_item() -> LabelItem {
+  let row = model::P2Row::{
+    s: "359111504001FA",
+    p: "271061220106",
+    qty: "4000",
+    mpn: "RC0402FR-0722RL",
+    date: "1504",
+    lot: "150411A",
+    maker: "YAGEO",
+    coo: "TW",
+    ref_code: "R0000000",
+  }
+  let p = match model::build_p2_payload(row, 0) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  LabelItem::P2(p, model::Compliance::{ msd: model::MsdLevel::Level2, rohs: model::RohsLevel::NonRohs })
+}
+
+fn sample_mini_item() -> LabelItem {
+  let row = model::MiniRow::{
+    pn: "271061220106",
+    qty: "4000",
+    mpn: "RC0402FR-0722RL",
+  }
+  let p = match model::build_mini_payload(row, 0) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  LabelItem::Mini(p)
+}
+
+test "rendered BOX raster QR decodes back to exact payload" {
+  let item = sample_box_item()
+  let pm = match render_label_pixmap(item, 850, 1184, FontPack::empty()) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  // Crop bottom-right quadrant with generous quiet zone around QR
+  let frame = crop_luma_region(pm, 540, 920, 290, 250)
+  let decoded = match qrcode::decode_luma(frame) {
+    Ok(d) => d
+    Err(e) => panic("BOX QR luma decode failed: \{e.to_string()}")
+  }
+  let expected = "BB359111432000001||P271061220106||Q10000||1PRC0402FR-0722RL||4LTW"
+  if decoded.text != expected {
+    panic("BOX QR mismatch: got=\{decoded.text}")
+  }
+}
+
+test "rendered P2 raster QR decodes back to exact payload" {
+  let item = sample_p2_item()
+  let pm = match render_label_pixmap(item, 1600, 1150, FontPack::empty()) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  // Crop top-right quadrant around P2 QR
+  let frame = crop_luma_region(pm, 1080, 40, 480, 480)
+  let decoded = match qrcode::decode_luma(frame) {
+    Ok(d) => d
+    Err(e) => panic("P2 QR luma decode failed: \{e.to_string()}")
+  }
+  let expected = "S359111504001FA||P271061220106||1PRC0402FR-0722RL||9D1504||1T150411A||Q4000||MYAGEO||4LTW||R0000000"
+  if decoded.text != expected {
+    panic("P2 QR mismatch: got=\{decoded.text}")
+  }
+}
+
+test "a4 imposition produces single multi-page PDF without splitting into zip" {
+  let items : Array[LabelItem] = []
+  for _ in 0..10 {
+    items.push(sample_box_item())
+  }
+  let pdf_bytes = match build_a4_pdf(model::TemplateKind::Box, items, A4Options::default(), FontPack::empty()) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let fdoc = match folio::open(pdf_bytes, None, folio::Limits::default()) {
+    Ok(d) => d
+    Err(e) => panic("folio open failed: \{folio::error_category(e)}")
+  }
+  // 10 BOX labels at 8/page = 2 pages in ONE continuous PDF!
+  let pages = folio::page_count(fdoc)
+  folio::close(fdoc)
+  if pages != 2 {
+    panic("expected 2 pages in single A4 PDF, got \{pages}")
+  }
+}
+
+test "thermal continuous PDF generates 1 page per label at exact physical mm size" {
+  let items = [sample_p2_item(), sample_p2_item(), sample_p2_item()]
+  let opts = ThermalOptions::default_for(model::TemplateKind::P2)
+  let pdf_bytes = match build_thermal_pdf(items, opts, FontPack::empty()) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let fdoc = match folio::open(pdf_bytes, None, folio::Limits::default()) {
+    Ok(d) => d
+    Err(e) => panic("folio open failed: \{folio::error_category(e)}")
+  }
+  let pages = folio::page_count(fdoc)
+  let sz = match folio::render_size(fdoc, 0) {
+    Ok(v) => v
+    Err(e) => panic("render_size failed: \{folio::error_category(e)}")
+  }
+  folio::close(fdoc)
+  if pages != 3 {
+    panic("expected 3 thermal pages, got \{pages}")
+  }
+  // 50mm = 141.73pt, 30mm = 85.04pt
+  let w = sz.0.to_double()
+  let h = sz.1.to_double()
+  if w < 141.0 || w > 142.5 || h < 84.5 || h > 85.6 {
+    panic("unexpected thermal page size: \{w} x \{h} pt")
+  }
+}
+
+test "png zip export packs all labels with deduplicated valid PNG entries" {
+  let items = [sample_mini_item(), sample_mini_item()]
+  let zip_bytes = match build_png_zip(items, FontPack::empty(), width=600, height=400) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let zr = match zip::ZipReader::open(zip_bytes) {
+    Ok(r) => r
+    Err(e) => panic("zip open failed: \{e.to_string()}")
+  }
+  if zr.len() != 2 {
+    panic("expected 2 zip entries, got \{zr.len()}")
+  }
+  let first = match zr.read_entry(0) {
+    Ok(b) => b
+    Err(e) => panic("read entry 0 failed: \{e.to_string()}")
+  }
+  let info = match png::probe_header(first) {
+    Ok(v) => v
+    Err(e) => panic("invalid png in zip: \{e.to_string()}")
+  }
+  if info.width != 600 || info.height != 400 {
+    panic("unexpected png dimensions: \{info.width}x\{info.height}")
+  }
+}

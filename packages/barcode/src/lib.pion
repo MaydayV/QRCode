@@ -1,0 +1,351 @@
+// Pure-Pion ISO/IEC 15417 Code 128 encoder & verifier.
+// Supports printable ASCII 0x20..0x7E with automatic Code B / Code C switching
+// for compact high-density barcodes.
+
+pub val struct BarRun {
+  pub x : Int
+  pub w : Int
+}
+
+pub struct Barcode128 {
+  pub text : String
+  pub modules : FixedArray[Byte]
+  pub width : Int
+}
+
+let CODE_C : Int = 99
+let CODE_B : Int = 100
+let START_B : Int = 104
+let START_C : Int = 105
+let STOP_PATTERN : String = "1100011101011"
+
+fn code128_pattern(code : Int) -> String {
+  match code {
+    0 => "11011001100"
+    1 => "11001101100"
+    2 => "11001100110"
+    3 => "10010011000"
+    4 => "10010001100"
+    5 => "10001001100"
+    6 => "10011001000"
+    7 => "10011000100"
+    8 => "10001100100"
+    9 => "11001001000"
+    10 => "11001000100"
+    11 => "11000100100"
+    12 => "10110011100"
+    13 => "10011011100"
+    14 => "10011001110"
+    15 => "10111001100"
+    16 => "10011101100"
+    17 => "10011100110"
+    18 => "11001110010"
+    19 => "11001011100"
+    20 => "11001001110"
+    21 => "11011100100"
+    22 => "11001110100"
+    23 => "11101101110"
+    24 => "11101001100"
+    25 => "11100101100"
+    26 => "11100100110"
+    27 => "11101100100"
+    28 => "11100110100"
+    29 => "11100110010"
+    30 => "11011011000"
+    31 => "11011000110"
+    32 => "11000110110"
+    33 => "10100011000"
+    34 => "10001011000"
+    35 => "10001000110"
+    36 => "10110001000"
+    37 => "10001101000"
+    38 => "10001100010"
+    39 => "11010001000"
+    40 => "11000101000"
+    41 => "11000100010"
+    42 => "10110111000"
+    43 => "10110001110"
+    44 => "10001101110"
+    45 => "10111011000"
+    46 => "10111000110"
+    47 => "10001110110"
+    48 => "11101110110"
+    49 => "11010001110"
+    50 => "11000101110"
+    51 => "11011101000"
+    52 => "11011100010"
+    53 => "11011101110"
+    54 => "11101011000"
+    55 => "11101000110"
+    56 => "11100010110"
+    57 => "11101101000"
+    58 => "11101100010"
+    59 => "11100011010"
+    60 => "11101111010"
+    61 => "11001000010"
+    62 => "11110001010"
+    63 => "10100110000"
+    64 => "10100001100"
+    65 => "10010110000"
+    66 => "10010000110"
+    67 => "10000101100"
+    68 => "10000100110"
+    69 => "10110010000"
+    70 => "10110000100"
+    71 => "10011010000"
+    72 => "10011000010"
+    73 => "10000110100"
+    74 => "10000110010"
+    75 => "11000010010"
+    76 => "11001010000"
+    77 => "11110111010"
+    78 => "11000010100"
+    79 => "10001111010"
+    80 => "10100111100"
+    81 => "10010111100"
+    82 => "10010011110"
+    83 => "10111100100"
+    84 => "10011110100"
+    85 => "10011110010"
+    86 => "11110100100"
+    87 => "11110010100"
+    88 => "11110010010"
+    89 => "11011011110"
+    90 => "11011110110"
+    91 => "11110110110"
+    92 => "10101111000"
+    93 => "10100011110"
+    94 => "10001011110"
+    95 => "10111101000"
+    96 => "10111100010"
+    97 => "11110101000"
+    98 => "11110100010"
+    99 => "10111011110"
+    100 => "10111101110"
+    101 => "11101011110"
+    102 => "11110101110"
+    103 => "11010000100"
+    104 => "11010010000"
+    105 => "11010011100"
+    _ => ""
+  }
+}
+
+fn is_ascii_digit(b : Int) -> Bool {
+  b >= 48 && b <= 57
+}
+
+fn count_digits_from(s : String, pos : Int) -> Int {
+  let n = s.length()
+  let mut i = pos
+  while i < n && is_ascii_digit(s.code_unit_at(i)) {
+    i += 1
+  }
+  i - pos
+}
+
+/// Encode printable ASCII text (0x20..0x7E) into an ISO/IEC 15417 Code 128 symbol.
+pub fn encode_code128(text : String) -> Result[Barcode128, String] {
+  let n = text.length()
+  if n == 0 {
+    return Err("条码内容不能为空")
+  }
+  for i in 0..n {
+    let b = text.code_unit_at(i)
+    if b < 32 || b > 126 {
+      return Err("条码内容包含不支持的 Code 128 字符")
+    }
+  }
+
+  let codes : Array[Int] = Array::with_capacity(n + 4)
+  let init_digits = count_digits_from(text, 0)
+  let mut in_c = (init_digits >= 4) || (init_digits == 2 && n == 2)
+  if in_c {
+    codes.push(START_C)
+  } else {
+    codes.push(START_B)
+  }
+
+  let mut pos = 0
+  while pos < n {
+    if in_c {
+      let rem_digits = count_digits_from(text, pos)
+      if rem_digits >= 2 {
+        let d0 = text.code_unit_at(pos) - 48
+        let d1 = text.code_unit_at(pos + 1) - 48
+        codes.push(d0 * 10 + d1)
+        pos += 2
+      } else {
+        codes.push(CODE_B)
+        in_c = false
+      }
+    } else {
+      let rem_digits = count_digits_from(text, pos)
+      let switch_to_c = (rem_digits >= 4) && ((rem_digits % 2 == 0) || (pos + rem_digits < n))
+      let switch_tail = (rem_digits >= 4) && (pos + rem_digits == n)
+      if switch_to_c || switch_tail {
+        if rem_digits % 2 == 1 {
+          // Emit the first odd digit in Code B, then switch to Code C for even pairs.
+          codes.push(text.code_unit_at(pos) - 32)
+          pos += 1
+        }
+        codes.push(CODE_C)
+        in_c = true
+      } else {
+        codes.push(text.code_unit_at(pos) - 32)
+        pos += 1
+      }
+    }
+  }
+
+  // Mod-103 checksum
+  let mut checksum = codes[0]
+  for i in 1..codes.length() {
+    checksum = (checksum + codes[i] * i) % 103
+  }
+  codes.push(checksum)
+
+  let total_modules = codes.length() * 11 + 13
+  let modules = FixedArray::make(total_modules, 0.to_byte())
+  let mut cursor = 0
+  for i in 0..codes.length() {
+    let pat = code128_pattern(codes[i])
+    for j in 0..11 {
+      if pat.code_unit_at(j) == 49 {
+        modules[cursor] = 1.to_byte()
+      }
+      cursor += 1
+    }
+  }
+  for j in 0..13 {
+    if STOP_PATTERN.code_unit_at(j) == 49 {
+      modules[cursor] = 1.to_byte()
+    }
+    cursor += 1
+  }
+
+  Ok(Barcode128::{ text, modules, width: total_modules })
+}
+
+/// Merge contiguous dark modules into `(x, width)` runs in module coordinates.
+pub fn Barcode128::runs(self : Barcode128) -> Array[BarRun] {
+  let runs : Array[BarRun] = []
+  let n = self.width
+  let mut i = 0
+  while i < n {
+    if self.modules[i] != 0.to_byte() {
+      let start = i
+      while i < n && self.modules[i] != 0.to_byte() {
+        i += 1
+      }
+      runs.push(BarRun::{ x: start, w: i - start })
+    } else {
+      i += 1
+    }
+  }
+  runs
+}
+
+/// Convert modules to a `"101..."` bit string (useful for diagnostics & parity tests).
+pub fn Barcode128::to_bit_string(self : Barcode128) -> String {
+  let sb = StringBuilder::with_capacity(self.width)
+  for i in 0..self.width {
+    if self.modules[i] != 0.to_byte() {
+      sb.write_string("1")
+    } else {
+      sb.write_string("0")
+    }
+  }
+  sb.to_string()
+}
+
+fn match_pattern_at(modules : FixedArray[Byte], offset : Int) -> Int {
+  for code in 0..106 {
+    let pat = code128_pattern(code)
+    let mut same = true
+    for j in 0..11 {
+      let expected = if pat.code_unit_at(j) == 49 { 1.to_byte() } else { 0.to_byte() }
+      if modules[offset + j] != expected {
+        same = false
+        break
+      }
+    }
+    if same {
+      return code
+    }
+  }
+  -1
+}
+
+/// Decode an ISO/IEC 15417 Code 128 module array back to its payload,
+/// verifying Start, Stop, and Mod-103 checksum.
+pub fn decode_code128(modules : FixedArray[Byte]) -> Result[String, String] {
+  let n = modules.length()
+  if n < 35 || (n - 13) % 11 != 0 {
+    return Err("invalid Code 128 module length")
+  }
+  let stop_off = n - 13
+  for j in 0..13 {
+    let expected = if STOP_PATTERN.code_unit_at(j) == 49 { 1.to_byte() } else { 0.to_byte() }
+    if modules[stop_off + j] != expected {
+      return Err("invalid Code 128 stop pattern")
+    }
+  }
+  let count = stop_off / 11
+  let codes : Array[Int] = Array::with_capacity(count)
+  for i in 0..count {
+    let c = match_pattern_at(modules, i * 11)
+    if c < 0 {
+      return Err("unknown Code 128 symbol at index \{i}")
+    }
+    codes.push(c)
+  }
+  if codes.length() < 2 {
+    return Err("Code 128 symbol too short")
+  }
+  let expected_check = codes[codes.length() - 1]
+  let mut actual_check = codes[0]
+  for i in 1..(codes.length() - 1) {
+    actual_check = (actual_check + codes[i] * i) % 103
+  }
+  if actual_check != expected_check {
+    return Err("Code 128 checksum mismatch")
+  }
+
+  let mut mode = match codes[0] {
+    104 => 1 // B
+    105 => 2 // C
+    _ => return Err("unsupported Code 128 start code \{codes[0]}")
+  }
+
+  let out : Array[Byte] = []
+  for i in 1..(codes.length() - 1) {
+    let c = codes[i]
+    if mode == 1 {
+      if c == CODE_C {
+        mode = 2
+      } else if c >= 0 && c <= 94 {
+        out.push((c + 32).to_byte())
+      } else {
+        return Err("unexpected Code B symbol \{c}")
+      }
+    } else {
+      if c == CODE_B {
+        mode = 1
+      } else if c >= 0 && c <= 99 {
+        let hi = c / 10
+        let lo = c % 10
+        out.push((48 + hi).to_byte())
+        out.push((48 + lo).to_byte())
+      } else {
+        return Err("unexpected Code C symbol \{c}")
+      }
+    }
+  }
+
+  let bytes = Bytes::new(out.length())
+  for i in 0..out.length() {
+    bytes.write_u8(i, out[i].to_int())
+  }
+  Ok(bytes.to_string())
+}

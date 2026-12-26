@@ -1,0 +1,17 @@
+[package]
+name = "box_label_app"
+version = "2.0.0"
+
+[workspace]
+members = [
+  "packages/model",
+  "packages/barcode",
+  "packages/render",
+]
+
+[dependencies]
+model = { path = "packages/model" }
+barcode = { path = "packages/barcode" }
+render = { path = "packages/render" }
+os = { std = true }
+fs = { std = true }

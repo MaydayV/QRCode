@@ -1,0 +1,112 @@
+import "fs"
+import "model"
+import "render"
+
+fn write_or_die(world : World, path : String, data : Bytes) -> Unit {
+  match fs::write_file(world, path, data) {
+    Ok(_) => io_println(world, "wrote \{path} (\{data.length()} bytes)")
+    Err(e) => {
+      io_println(world, "failed to write \{path}: \{e.to_string()}")
+    }
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let font_pack = match fs::read_file(world, "assets/fonts/NotoSansSC-Regular.ttf") {
+    Ok(ttf) => render::FontPack::with_cjk(ttf)
+    Err(_) => render::FontPack::empty()
+  }
+
+  let box_payload = match model::build_box_payload(
+    model::BoxRow::{
+      box_id: "359111432000001",
+      pn: "271061220106",
+      qty: "10000",
+      mpn: "RC0402FR-0722RL",
+      maker: "YAGEO",
+      coo: "TW",
+      desc: "厚膜电阻 0402 22Ω ±1%",
+      vd_override: "35911",
+    },
+    0,
+  ) {
+    Ok(v) => v
+    Err(e) => {
+      io_println(world, "box error: \{e}")
+      return 1
+    }
+  }
+  let box_item = render::LabelItem::Box(
+    box_payload,
+    model::Compliance::{ msd: model::MsdLevel::Level0, rohs: model::RohsLevel::Rohs },
+  )
+
+  let p2_payload = match model::build_p2_payload(
+    model::P2Row::{
+      s: "359111504001FA",
+      p: "271061220106",
+      qty: "4000",
+      mpn: "RC0402FR-0722RL",
+      date: "1504",
+      lot: "150411A",
+      maker: "YAGEO",
+      coo: "TW",
+      ref_code: "R0000000",
+    },
+    0,
+  ) {
+    Ok(v) => v
+    Err(e) => {
+      io_println(world, "p2 error: \{e}")
+      return 1
+    }
+  }
+  let p2_item = render::LabelItem::P2(
+    p2_payload,
+    model::Compliance::{ msd: model::MsdLevel::Level2, rohs: model::RohsLevel::NonRohs },
+  )
+
+  let mini_payload = match model::build_mini_payload(
+    model::MiniRow::{
+      pn: "271061220106",
+      qty: "4000",
+      mpn: "RC0402FR-0722RL",
+    },
+    0,
+  ) {
+    Ok(v) => v
+    Err(e) => {
+      io_println(world, "mini error: \{e}")
+      return 1
+    }
+  }
+  let mini_item = render::LabelItem::Mini(mini_payload)
+
+  let out_dir = "baselines"
+
+  match render::render_label_png(box_item, font_pack) {
+    Ok(b) => write_or_die(world, "\{out_dir}/box_v2.png", b)
+    Err(e) => { io_println(world, "box png err: \{e}"); return 1 }
+  }
+  match render::render_label_png(p2_item, font_pack) {
+    Ok(b) => write_or_die(world, "\{out_dir}/p2_v2.png", b)
+    Err(e) => { io_println(world, "p2 png err: \{e}"); return 1 }
+  }
+  match render::render_label_png(mini_item, font_pack) {
+    Ok(b) => write_or_die(world, "\{out_dir}/mini_v2.png", b)
+    Err(e) => { io_println(world, "mini png err: \{e}"); return 1 }
+  }
+  match render::build_thermal_pdf([box_item], render::ThermalOptions::box_landscape_100x60(), font_pack) {
+    Ok(b) => write_or_die(world, "\{out_dir}/box_thermal_100x60.pdf", b)
+    Err(e) => { io_println(world, "box pdf err: \{e}"); return 1 }
+  }
+  match render::build_thermal_pdf([p2_item], render::ThermalOptions::default_for(model::TemplateKind::P2), font_pack) {
+    Ok(b) => write_or_die(world, "\{out_dir}/p2_thermal_50x30.pdf", b)
+    Err(e) => { io_println(world, "p2 pdf err: \{e}"); return 1 }
+  }
+  match render::build_a4_pdf(model::TemplateKind::Box, [box_item, box_item, box_item, box_item], render::A4Options::default(), font_pack) {
+    Ok(b) => write_or_die(world, "\{out_dir}/box_a4.pdf", b)
+    Err(e) => { io_println(world, "box a4 err: \{e}"); return 1 }
+  }
+  0
+}

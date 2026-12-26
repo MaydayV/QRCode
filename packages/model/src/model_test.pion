@@ -1,0 +1,78 @@
+test "box payload matches v1 exact rules" {
+  let row = BoxRow::{
+    box_id: "359111432000001",
+    pn: "271061220106",
+    qty: "10000",
+    mpn: "RC0402FR-0722RL",
+    maker: "YAGEO",
+    coo: "tw",
+    desc: "厚膜电阻 0402 22Ω ±1%",
+    vd_override: "35911",
+  }
+  let p = match build_box_payload(row, 0) {
+    Ok(v) => v
+    Err(e) => panic("unexpected err: \{e}")
+  }
+  if p.box_code != "BB359111432000001" { panic("box_code: \{p.box_code}") }
+  if p.box_display != "B359111432000001" { panic("box_display: \{p.box_display}") }
+  if p.qr_text != "BB359111432000001||P271061220106||Q10000||1PRC0402FR-0722RL||4LTW" {
+    panic("qr_text: \{p.qr_text}")
+  }
+  if p.coo_text != "TW" { panic("coo_text should not have 4L prefix: \{p.coo_text}") }
+  if p.vd_text != "35911" { panic("vd_text: \{p.vd_text}") }
+}
+
+test "p2 payload strips prefixes and formats qr identically to v1" {
+  let row = P2Row::{
+    s: "S359111504001FA",
+    p: "271061220106",
+    qty: "4000",
+    mpn: "RC0402FR-0722RL",
+    date: "1504",
+    lot: "150411a",
+    maker: "Yageo Corp",
+    coo: "4ltw",
+    ref_code: "R0000000",
+  }
+  let p = match build_p2_payload(row, 0) {
+    Ok(v) => v
+    Err(e) => panic("unexpected err: \{e}")
+  }
+  if p.s_base != "359111504001FA" { panic("s_base: \{p.s_base}") }
+  if p.ref_base != "0000000" { panic("ref_base: \{p.ref_base}") }
+  if p.qr_text != "S359111504001FA||P271061220106||1PRC0402FR-0722RL||9D1504||1T150411A||Q4000||MYAGEOCORP||4LTW||R0000000" {
+    panic("p2 qr_text: \{p.qr_text}")
+  }
+}
+
+test "p2 rejects non-4-digit date and chinese mpn" {
+  let bad_date = P2Row::{
+    s: "359111504001FA", p: "271061220106", qty: "4000", mpn: "RC0402",
+    date: "154", lot: "150411A", maker: "YAGEO", coo: "TW", ref_code: "0000000",
+  }
+  match build_p2_payload(bad_date, 0) {
+    Ok(_) => panic("3-digit date should fail")
+    Err(_) => ()
+  }
+  let bad_mpn = P2Row::{
+    s: "359111504001FA", p: "271061220106", qty: "4000", mpn: "电阻0402",
+    date: "1504", lot: "150411A", maker: "YAGEO", coo: "TW", ref_code: "0000000",
+  }
+  match build_p2_payload(bad_mpn, 0) {
+    Ok(_) => panic("chinese mpn should fail")
+    Err(_) => ()
+  }
+}
+
+test "serial tail parsing and zero-padded building" {
+  let tail = match parse_serial_tail("CPU00012") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  if tail.prefix != "CPU" || tail.number != 12L || tail.width != 5 {
+    panic("unexpected tail")
+  }
+  if build_serial_value(tail.prefix, 13L, tail.width) != "CPU00013" {
+    panic("unexpected next serial")
+  }
+}

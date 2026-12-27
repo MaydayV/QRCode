@@ -123,7 +123,7 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
               label=fn() { "分配预览流水号" },
               kind=desktop_ui::ButtonKind::Secondary,
               on_press=fn() {
-                let cnt = app.rows.untracked().length()
+                let cnt = app.data_rows.untracked().length()
                 let safe_cnt = if cnt < 1 { 1 } else { cnt }
                 (app.send)(model::AppCmd::PreviewSequence(
                   app.active_kind_untracked(),
@@ -139,7 +139,7 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
         }, at_once=true)
 
         // Row 3: Data Table Toolbar (Excel Paste, Import File, Sample CSV, Add/Clear)
-        let _ = card.box(fn(tb : view::View) -> Unit {
+        card.box(fn(tb : view::View) -> Unit {
           tb.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(tb, desktop_tokens::sp_8))
           desktop_ui::Button(
             tb,
@@ -173,8 +173,46 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
           )
           desktop_ui::Button(tb, label=fn() { "+ 新增一行" }, kind=desktop_ui::ButtonKind::Outline, on_press=fn() { app.add_empty_row() })
           desktop_ui::Button(tb, label=fn() { "清空表格" }, kind=desktop_ui::ButtonKind::Outline, on_press=fn() { app.clear_table() })
-          let _ = desktop_ui::Footnote(tb, text=fn() { "当前共 \{app.rows.get().length()} 行（点击行号切换右侧实时预览）" }, tabular=true)
+          let _ = desktop_ui::Footnote(tb, text=fn() { "当前共 \{app.data_rows.get().length()} 行（虚拟分页：每页 50 行，点击行号预览）" }, tabular=true)
         })
+
+        // Row 4: Virtualized Pagination Bar (shown when > 50 rows)
+        card.show(fn() { app.data_rows.get().length() > TABLE_PAGE_SIZE }, fn(pg_bar : view::View) -> Unit {
+          pg_bar.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(pg_bar, desktop_tokens::sp_8))
+          desktop_ui::Button(
+            pg_bar,
+            label=fn() { "上一页" },
+            size=desktop_ui::ButtonSize::S,
+            kind=desktop_ui::ButtonKind::Outline,
+            disabled=fn() { app.page_index.get() <= 0 },
+            on_press=fn() { app.go_to_page(app.page_index.untracked() - 1) },
+          )
+          desktop_ui::Footnote(pg_bar, text=fn() { "第 \{app.page_index.get() + 1} / \{app.total_pages()} 页" }, tabular=true)
+          desktop_ui::Button(
+            pg_bar,
+            label=fn() { "下一页" },
+            size=desktop_ui::ButtonSize::S,
+            kind=desktop_ui::ButtonKind::Outline,
+            disabled=fn() { app.page_index.get() + 1 >= app.total_pages() },
+            on_press=fn() { app.go_to_page(app.page_index.untracked() + 1) },
+          )
+          pg_bar.box(fn(jb : view::View) -> Unit {
+            jb.width(view::Live::Is(Some(96.0)))
+            let _ = desktop_ui::Input(jb, field=app.jump_row_field, placeholder=fn() { "跳至行号" }, mono=true)
+          })
+          let _ = desktop_ui::Button(
+            pg_bar,
+            label=fn() { "跳转" },
+            size=desktop_ui::ButtonSize::S,
+            kind=desktop_ui::ButtonKind::Secondary,
+            on_press=fn() {
+              match app.jump_row_field.text().trim().to_int() {
+                Some(n) => app.jump_to_row_one_based(n)
+                None => ()
+              }
+            },
+          )
+        }, at_once=true)
       })
 
       // Conflict / Fail-Closed Retry Alert Panel
@@ -216,17 +254,16 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
           sc.box(fn(hdr : view::View) -> Unit {
             hdr.row(view::Live::Is(true)).gap(gap_of(hdr, desktop_tokens::sp_6)).lines_up(view::Live::Is(Some(view::Along::Middle)))
             hdr.box(fn(b : view::View) -> Unit {
-              b.width(view::Live::Is(Some(44.0)))
+              b.width(view::Live::Is(Some(54.0)))
               let _ = desktop_ui::Footnote(b, text=fn() { "#" }, weight=desktop_tokens::w_semibold)
             })
-            let headers = kind_headers(app.active_kind())
-            for h_idx in 0..headers.length() {
-              let label_text = headers[h_idx]
-              hdr.box(fn(col_h : view::View) -> Unit {
+            hdr.each_of(
+              fn() { kind_headers(app.active_kind()) },
+              fn(col_h : view::View, label_text : String) -> Unit {
                 col_h.width(view::Live::Is(Some(132.0)))
                 let _ = desktop_ui::Footnote(col_h, text=fn() { label_text }, weight=desktop_tokens::w_semibold)
-              })
-            }
+              },
+            )
           })
           desktop_ui::Separator(sc)
 
@@ -252,37 +289,33 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
               if found_idx < 0 {
                 return
               }
-              let r_idx = found_idx
-              let row = cur[r_idx]
+              let row = cur[found_idx]
+              let g_idx = row.global_idx
               row_v.row(view::Live::Is(true)).gap(gap_of(row_v, desktop_tokens::sp_6)).lines_up(view::Live::Is(Some(view::Along::Middle)))
               row_v.box(fn(num_box : view::View) -> Unit {
-                num_box.width(view::Live::Is(Some(44.0)))
+                num_box.width(view::Live::Is(Some(54.0)))
                 let _ = desktop_ui::Button(
                   num_box,
-                  label=fn() { "\{r_idx + 1}" },
+                  label=fn() { "\{g_idx + 1}" },
                   size=desktop_ui::ButtonSize::S,
                   kind=desktop_ui::ButtonKind::Outline,
                   on_press=fn() {
-                    app.selected_row_idx.set(r_idx)
+                    app.selected_row_idx.set(g_idx)
                     app.request_preview()
                   },
                 )
               })
               for c_idx in 0..row.cells.length() {
                 let field = row.cells[c_idx]
+                let col = c_idx
                 row_v.box(fn(cell_box : view::View) -> Unit {
                   cell_box.width(view::Live::Is(Some(132.0)))
                   let _ = desktop_ui::Input(
                     cell_box,
                     field=field,
                     mono=true,
-                    on_change=fn(_) {
-                      if app.retry_batch_id.untracked().length() > 0 {
-                        app.retry_batch_id.set("")
-                      }
-                      if app.selected_row_idx.untracked() == r_idx {
-                        app.request_preview()
-                      }
+                    on_change=fn(val_str) {
+                      app.update_cell(g_idx, col, val_str)
                     },
                   )
                 })
@@ -292,7 +325,7 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
                 label=fn() { "删" },
                 size=desktop_ui::ButtonSize::S,
                 kind=desktop_ui::ButtonKind::Outline,
-                on_press=fn() { app.delete_row(r_idx) },
+                on_press=fn() { app.delete_row(g_idx) },
               )
             },
           )
@@ -348,6 +381,18 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
       let _ = desktop_ui::Card(right, padded=true, children=fn(ecard : view::View) -> Unit {
         ecard.gap(gap_of(ecard, desktop_tokens::sp_8))
         desktop_ui::CardHeader(ecard, title=fn() { "打印与导出" }, description=fn() { "先校验并生成文件，再原子入库防重" })
+
+        ecard.show(fn() { app.busy.get() && app.export_progress_text.get().length() > 0 }, fn(prog : view::View) -> Unit {
+          prog.row(view::Live::Is(true)).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(prog, desktop_tokens::sp_8))
+          desktop_ui::Footnote(prog, text=fn() { app.export_progress_text.get() }, tabular=true)
+          let _ = desktop_ui::Button(
+            prog,
+            label=fn() { "取消" },
+            size=desktop_ui::ButtonSize::S,
+            kind=desktop_ui::ButtonKind::Outline,
+            on_press=fn() { (app.send)(model::AppCmd::CancelExport) },
+          )
+        }, at_once=true)
 
         desktop_ui::Button(
           ecard,

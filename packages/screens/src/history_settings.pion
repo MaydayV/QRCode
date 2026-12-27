@@ -103,15 +103,21 @@ pub fn HistoryPage(parent : view::View, app : App) -> view::View {
                 label=fn() { "热敏补打" },
                 size=desktop_ui::ButtonSize::S,
                 kind=desktop_ui::ButtonKind::Secondary,
-                on_press=fn() { (app.send)(model::AppCmd::ReprintBatch(bid, model::ExportFormat::ThermalPrint, "")) },
+                disabled=fn() { app.busy.get() },
+                on_press=fn() {
+                  app.busy.set(true)
+                  (app.send)(model::AppCmd::ReprintBatch(bid, model::ExportFormat::ThermalPrint, ""))
+                },
               )
               desktop_ui::Button(
                 acts,
                 label=fn() { "导出 A4" },
                 size=desktop_ui::ButtonSize::S,
                 kind=desktop_ui::ButtonKind::Outline,
+                disabled=fn() { app.busy.get() },
                 on_press=fn() {
                   ask_save_path(acts, "\{bid}-reprint-a4.pdf", fn(path) {
+                    app.busy.set(true)
                     (app.send)(model::AppCmd::ReprintBatch(bid, model::ExportFormat::A4Pdf, path))
                   })
                 },
@@ -152,6 +158,16 @@ fn rotation_options() -> Array[desktop_ui::SelectOption] {
 }
 
 #render_thread
+fn roll_split_options() -> Array[desktop_ui::SelectOption] {
+  [
+    desktop_ui::SelectOption::new("0", "不分割（单文件连续多页）"),
+    desktop_ui::SelectOption::new("500", "每 500 张拆成一卷"),
+    desktop_ui::SelectOption::new("1000", "每 1000 张拆成一卷"),
+    desktop_ui::SelectOption::new("2000", "每 2000 张拆成一卷"),
+  ]
+}
+
+#render_thread
 pub fn SettingsPage(parent : view::View, app : App) -> view::View {
   parent.box(fn(root : view::View) -> Unit {
     root.fill().padding(view::Live::Is((16.0, 16.0, 16.0, 16.0))).min_height(view::Live::Is(Some(0.0)))
@@ -185,6 +201,9 @@ pub fn SettingsPage(parent : view::View, app : App) -> view::View {
           })
           desktop_ui::Field(r2, label=fn() { "额外旋转角度" }, children=fn(f : view::View) -> Unit {
             let _ = desktop_ui::NativeSelect(f, label=fn() { "旋转角度" }, options=rotation_options, value=fn() { Some(app.rotation_code.get()) }, on_change=fn(v) { app.rotation_code.set(v) })
+          })
+          desktop_ui::Field(r2, label=fn() { "大批量热敏按卷分片" }, children=fn(f : view::View) -> Unit {
+            let _ = desktop_ui::NativeSelect(f, label=fn() { "按卷分片" }, options=roll_split_options, value=fn() { Some(app.roll_split_code.get()) }, on_change=fn(v) { app.roll_split_code.set(v) })
           })
           let _ = r2.box(fn(b : view::View) -> Unit {
             b.width(view::Live::Is(Some(220.0)))

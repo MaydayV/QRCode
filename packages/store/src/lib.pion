@@ -108,6 +108,7 @@ pub struct PrintSettings {
   pub rotation_deg : Int
   pub a4_draw_grid : Bool
   pub printer_name : String
+  pub roll_split_size : Int
 }
 
 pub fn PrintSettings::default() -> PrintSettings {
@@ -118,6 +119,7 @@ pub fn PrintSettings::default() -> PrintSettings {
     rotation_deg: 0,
     a4_draw_grid: true,
     printer_name: "",
+    roll_split_size: 0,
   }
 }
 
@@ -265,13 +267,37 @@ pub fn Ledger::save_sync_settings(self : Ledger, cfg : SyncSettings) -> Result[U
   self.set_setting("sync_settings", json::to_string(cfg))
 }
 
+#derive(Json)
+struct LegacyPrintSettings {
+  pub box_thermal_landscape : Bool
+  pub offset_x_mm : Double
+  pub offset_y_mm : Double
+  pub rotation_deg : Int
+  pub a4_draw_grid : Bool
+  pub printer_name : String
+}
+
 pub fn Ledger::load_print_settings(self : Ledger) -> PrintSettings {
   match self.get_setting("print_settings") {
     Some(raw) => {
       let decoded : Result[PrintSettings, json::DecodeError] = json::from_str(raw)
       match decoded {
         Ok(v) => v
-        Err(_) => PrintSettings::default()
+        Err(_) => {
+          let legacy : Result[LegacyPrintSettings, json::DecodeError] = json::from_str(raw)
+          match legacy {
+            Ok(old) => PrintSettings::{
+              box_thermal_landscape: old.box_thermal_landscape,
+              offset_x_mm: old.offset_x_mm,
+              offset_y_mm: old.offset_y_mm,
+              rotation_deg: old.rotation_deg,
+              a4_draw_grid: old.a4_draw_grid,
+              printer_name: old.printer_name,
+              roll_split_size: 0,
+            }
+            Err(_) => PrintSettings::default()
+          }
+        }
       }
     }
     None => PrintSettings::default()

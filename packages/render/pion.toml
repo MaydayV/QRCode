@@ -5,6 +5,10 @@ version = "2.0.0"
 [dependencies]
 model = { path = "../model" }
 barcode = { path = "../barcode" }
+fs = { std = true }
+os = { std = true }
+thread = { std = true }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.17", subdir = "packages/flate", version = "0.1.17", registry = "https://github.com/AFK-surf/pion-packages.git" }
 pdf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "pdf-v0.4.1", subdir = "packages/pdf", version = "0.4.1", registry = "https://github.com/AFK-surf/pion-packages.git" }
 qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.2.0", subdir = "packages/qrcode", version = "0.2.0", registry = "https://github.com/AFK-surf/pion-packages.git" }
 png = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "png-v0.1.6", subdir = "packages/png", version = "0.1.6", registry = "https://github.com/AFK-surf/pion-packages.git" }

@@ -2,6 +2,9 @@
 
 CREATE TABLE IF NOT EXISTS batches (
   batch_id TEXT PRIMARY KEY,
+  parent_batch_id TEXT NOT NULL DEFAULT '',
+  chunk_index INTEGER NOT NULL DEFAULT 0,
+  chunk_total INTEGER NOT NULL DEFAULT 1,
   label_type TEXT NOT NULL CHECK(label_type IN ('box', 'p2', 'mini')),
   source_mode TEXT NOT NULL CHECK(source_mode IN ('manual', 'rule')),
   operator_name TEXT NOT NULL DEFAULT '',
@@ -16,6 +19,8 @@ CREATE TABLE IF NOT EXISTS batches (
   voided_at TEXT,
   voided_by TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_batches_parent ON batches(parent_batch_id);
 
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

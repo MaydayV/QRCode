@@ -35,6 +35,7 @@ pub struct PrintConfig {
   pub rotation_deg : Int
   pub a4_draw_grid : Bool
   pub printer_name : String
+  pub roll_split_size : Int
 }
 
 pub fn PrintConfig::default() -> PrintConfig {
@@ -45,6 +46,7 @@ pub fn PrintConfig::default() -> PrintConfig {
     rotation_deg: 0,
     a4_draw_grid: true,
     printer_name: "",
+    roll_split_size: 0,
   }
 }
 
@@ -117,6 +119,7 @@ pub enum AppCmd {
   TestSync(SyncConfig)
   SyncPullNow
   MigrateLegacyDb(String)
+  CancelExport
 }
 
 pub enum AppEv {
@@ -124,6 +127,7 @@ pub enum AppEv {
   TableLoaded(TemplateKind, ImmArray[ImmArray[String]], String)
   SequenceApplied(TemplateKind, ImmArray[String], String)
   PreviewReady(String, String, String)
+  ExportProgress(Int, Int, String)
   ExportDone(String, String, String)
   ExportConflicts(String, ImmArray[ConflictView], String)
   HistoryLoaded(ImmArray[BatchView])

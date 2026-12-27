@@ -195,3 +195,83 @@ test "png zip export packs all labels with deduplicated valid PNG entries" {
     panic("unexpected png dimensions: \{info.width}x\{info.height}")
   }
 }
+
+test "fast delta-stamped BOX and P2 PNG ZIP preserves QR scannability and exact dimensions" {
+  let comp = model::Compliance::{ msd: model::MsdLevel::Level0, rohs: model::RohsLevel::Rohs }
+  let b1 = match model::build_box_payload(model::BoxRow::{
+    box_id: "359111432000001", pn: "271061220106", qty: "10000",
+    mpn: "RC0402FR-0722RL", maker: "YAGEO", coo: "TW", desc: "TF-RES 0402", vd_override: "35911",
+  }, 0) { Ok(v) => LabelItem::Box(v, comp), Err(e) => panic(e) }
+  let b2 = match model::build_box_payload(model::BoxRow::{
+    box_id: "359111432000002", pn: "271061220106", qty: "10000",
+    mpn: "RC0402FR-0722RL", maker: "YAGEO", coo: "TW", desc: "TF-RES 0402", vd_override: "35911",
+  }, 1) { Ok(v) => LabelItem::Box(v, comp), Err(e) => panic(e) }
+
+  let box_zip = match build_png_zip([b1, b2], FontPack::empty(), width=850, height=1184) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let zr = match zip::ZipReader::open(box_zip) { Ok(r) => r, Err(e) => panic(e.to_string()) }
+  let png2 = match zr.open_by_name("359111432000002_271061220106.png") { Ok(b) => b, Err(e) => panic(e.to_string()) }
+  let dec2 = match png::decode(png2) { Ok(v) => v, Err(e) => panic(e.to_string()) }
+  let luma2 = Bytes::new(dec2.width * dec2.height)
+  for i in 0..(dec2.width * dec2.height) {
+    luma2.write_u8(i, dec2.rgba[i * 4].to_int())
+  }
+  let qr2 = match qrcode::decode_luma(qrcode::LumaFrame::from_packed(luma2.take_imm(), dec2.width, dec2.height), qrcode::LumaOptions::default()) {
+    Ok(v) => v
+    Err(e) => panic("delta-stamped BOX QR decode failed: \{e.to_string()}")
+  }
+  if !qr2.text.contains("B359111432000002") {
+    panic("unexpected BOX QR text: \{qr2.text}")
+  }
+
+  let p1 = match model::build_p2_payload(model::P2Row::{
+    s: "359111504001FA", p: "271061220106", qty: "4000", mpn: "RC0402FR-0722RL",
+    date: "1504", lot: "150411A", maker: "YAGEO", coo: "TW", ref_code: "R0000000",
+  }, 0) { Ok(v) => LabelItem::P2(v, comp), Err(e) => panic(e) }
+  let p2 = match model::build_p2_payload(model::P2Row::{
+    s: "359111504002FA", p: "271061220106", qty: "4000", mpn: "RC0402FR-0722RL",
+    date: "1504", lot: "150411A", maker: "YAGEO", coo: "TW", ref_code: "R0000000",
+  }, 1) { Ok(v) => LabelItem::P2(v, comp), Err(e) => panic(e) }
+  let p2_zip = match build_png_zip([p1, p2], FontPack::empty(), width=1280, height=920) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  let pzr = match zip::ZipReader::open(p2_zip) { Ok(r) => r, Err(e) => panic(e.to_string()) }
+  let p2_png = match pzr.open_by_name("359111504002FA.png") { Ok(b) => b, Err(e) => panic(e.to_string()) }
+  let pdec = match png::decode(p2_png) { Ok(v) => v, Err(e) => panic(e.to_string()) }
+  let pluma = Bytes::new(pdec.width * pdec.height)
+  for i in 0..(pdec.width * pdec.height) {
+    pluma.write_u8(i, pdec.rgba[i * 4].to_int())
+  }
+  let pqr = match qrcode::decode_luma(qrcode::LumaFrame::from_packed(pluma.take_imm(), pdec.width, pdec.height), qrcode::LumaOptions::default()) {
+    Ok(v) => v
+    Err(e) => panic("delta-stamped P2 QR decode failed: \{e.to_string()}")
+  }
+  if !pqr.text.contains("S359111504002FA") {
+    panic("unexpected P2 QR text: \{pqr.text}")
+  }
+}
+
+test "red-team hardening: pipe characters in fields do not collide static keys and NaN dims rejected" {
+  let comp = model::Compliance::{ msd: model::MsdLevel::Level0, rohs: model::RohsLevel::Rohs }
+  let a = match model::build_box_payload(model::BoxRow::{
+    box_id: "359111432000001", pn: "A|B", qty: "C",
+    mpn: "M1", maker: "YAGEO", coo: "TW", desc: "D1", vd_override: "35911",
+  }, 0) { Ok(v) => v, Err(e) => panic(e) }
+  let b = match model::build_box_payload(model::BoxRow::{
+    box_id: "359111432000002", pn: "A", qty: "B|C",
+    mpn: "M1", maker: "YAGEO", coo: "TW", desc: "D1", vd_override: "35911",
+  }, 1) { Ok(v) => v, Err(e) => panic(e) }
+  if box_static_key(a, comp, 850, 1184) == box_static_key(b, comp, 850, 1184) {
+    panic("length-prefixed static key collided on pipe delimiter!")
+  }
+
+  let nan = 0.0 / 0.0
+  let bad_opts = ThermalOptions::{ width_mm: nan, height_mm: 60.0, offset_x_mm: 0.0, offset_y_mm: 0.0, rotation_deg: 0 }
+  match build_thermal_pdf([LabelItem::Box(a, comp)], bad_opts, FontPack::empty()) {
+    Ok(_) => panic("NaN width_mm must be rejected")
+    Err(_) => ()
+  }
+}

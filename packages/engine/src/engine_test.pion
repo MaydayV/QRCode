@@ -11,6 +11,7 @@ test "engine handles full lifecycle: paste, preview, thermal pdf export, dedup r
     rotation_deg: 0,
     a4_draw_grid: true,
     printer_name: "Zebra-GK888t",
+    roll_split_size: 1000,
   }
   let topts = thermal_opts_for(model::TemplateKind::Box, cfg)
   if topts.width_mm != 100.0 || topts.height_mm != 60.0 || topts.rotation_deg != 90 || topts.offset_x_mm != 1.5 {

@@ -10,6 +10,9 @@ import "sqlite"
 #derive(Json)
 pub struct RemoteCommitPayload {
   pub batch_id : String
+  pub parent_batch_id : String
+  pub chunk_index : Int
+  pub chunk_total : Int
   pub label_type : String
   pub source_mode : String
   pub operator_name : String
@@ -36,6 +39,7 @@ pub struct RemoteCommitResponse {
 pub struct RemoteBatchRecord {
   pub seq : Int64
   pub batch_id : String
+  pub parent_batch_id : String
   pub label_type : String
   pub source_mode : String
   pub operator_name : String
@@ -96,6 +100,7 @@ pub enum SyncError {
   NetworkUncertain(String)
   Unauthorized
   Conflict(Array[ConflictInfo])
+  ClientRejected(String)
   ServerError(String)
 }
 
@@ -106,6 +111,7 @@ pub fn SyncError::to_string(self : SyncError) -> String {
     NetworkUncertain(m) => "同步连接中断或超时（状态不确定，请保留当前批次重试以触发幂等确认）：\{m}"
     Unauthorized => "同步口令无效（401），请检查团队口令"
     Conflict(cs) => "云端检测到 \{cs.length()} 条重复编码冲突"
+    ClientRejected(m) => "云端拒绝请求：\{m}"
     ServerError(m) => "同步服务错误：\{m}"
   }
 }
@@ -227,8 +233,22 @@ pub fn sync_commit_batch(
   cfg : SyncSettings,
   req : CommitRequest,
 ) -> Result[RemoteCommitResponse, SyncError] {
+  sync_commit_batch_part(world, cfg, req, "", 0, 1)
+}
+
+fn sync_commit_batch_part(
+  world : World,
+  cfg : SyncSettings,
+  req : CommitRequest,
+  parent_batch_id : String,
+  chunk_index : Int,
+  chunk_total : Int,
+) -> Result[RemoteCommitResponse, SyncError] {
   let payload = RemoteCommitPayload::{
     batch_id: req.batch_id,
+    parent_batch_id,
+    chunk_index,
+    chunk_total,
     label_type: req.kind.code(),
     source_mode: req.source_mode,
     operator_name: req.operator_name,
@@ -246,13 +266,142 @@ pub fn sync_commit_batch(
     Ok(v) => v
     Err(e) => return Err(SyncError::ServerError("解析云端响应失败(HTTP \{status}): \{e.to_string()}"))
   }
-  if status == 409 || (!parsed.ok && parsed.conflicts.length() > 0) {
+  if parsed.conflicts.length() > 0 {
     return Err(SyncError::Conflict(parsed.conflicts))
+  }
+  if status == 409 {
+    return Err(SyncError::ServerError(if parsed.error.length() > 0 { parsed.error } else { "批次号冲突 (HTTP 409)" }))
+  }
+  if status == 400 || status == 413 || status == 422 {
+    return Err(SyncError::ClientRejected(if parsed.error.length() > 0 { parsed.error } else { "HTTP \{status}" }))
   }
   if status < 200 || status >= 300 || !parsed.ok {
     return Err(SyncError::ServerError(if parsed.error.length() > 0 { parsed.error } else { "HTTP \{status}" }))
   }
   Ok(parsed)
+}
+
+/// Commit batches of any size (including 10,000+ labels) cleanly against Cloudflare Workers + D1.
+/// Batches <= 1,000 rows commit in a single atomic request; larger batches automatically chunk
+/// into 1,000-row sub-batches with deterministic idempotent IDs (`<batch_id>-p1..pN`) sharing
+/// `parent_batch_id = batch_id`. Retrying after any mid-way timeout safely resumes from the
+/// failed chunk without double-claiming earlier chunks!
+pub fn sync_commit_batch_chunked(
+  world : World,
+  cfg : SyncSettings,
+  req : CommitRequest,
+  on_progress : (Int, Int) -> Unit,
+) -> Result[RemoteCommitResponse, SyncError] {
+  let total = req.items.length()
+  let chunk_limit = 1000
+  if total <= chunk_limit {
+    let res = sync_commit_batch_part(world, cfg, req, "", 0, 1)?
+    on_progress(total, total)
+    return Ok(res)
+  }
+  let total_chunks = (total + chunk_limit - 1) / chunk_limit
+  if req.batch_id.trim().length() + 2 + total_chunks.to_string().length() > 64 {
+    return Err(SyncError::InvalidConfig("分片提交时 batch_id 加上分片后缀超过 64 位上限"))
+  }
+
+  // Pre-check intra-batch duplicates locally before sending any chunks (zero wasted network calls)
+  if !req.skip_conflicts && req.kind.code() != "mini" {
+    let seen : Map[String, Int] = Map::new()
+    let intra : Array[ConflictInfo] = []
+    for i in 0..total {
+      let c = req.items[i].full_code.trim()
+      if c.length() == 0 {
+        continue
+      }
+      match seen.get(c) {
+        Some(prev_row) => {
+          intra.push(ConflictInfo::{
+            row: i + 1,
+            code: c,
+            reason: "本批内与第 \{prev_row} 行重复",
+            existing_batch_id: "",
+            existing_operator: "",
+            existing_created_at: "",
+          })
+        }
+        None => seen.set(c, i + 1)
+      }
+    }
+    if intra.length() > 0 {
+      return Err(SyncError::Conflict(intra))
+    }
+  }
+
+  let mut total_inserted = 0
+  let mut all_idempotent = true
+  let mut start = 0
+  let mut part_idx = 0
+  while start < total {
+    part_idx += 1
+    let end = {
+      let e = start + chunk_limit
+      if e < total { e } else { total }
+    }
+    let slice : Array[CommitItemInput] = Array::with_capacity(end - start)
+    for i in start..end {
+      slice.push(req.items[i])
+    }
+    let sub_id = "\{req.batch_id}-p\{part_idx}"
+    let sub_req = CommitRequest::{ ..req, batch_id: sub_id, items: slice }
+    match sync_commit_batch_part(world, cfg, sub_req, req.batch_id, part_idx, total_chunks) {
+      Ok(r) => {
+        total_inserted += r.inserted
+        if !r.idempotent {
+          all_idempotent = false
+        }
+      }
+      Err(SyncError::Conflict(cs)) => {
+        // Compensate earlier committed chunks of this parent batch cleanly; NEVER swallow compensation error!
+        if part_idx > 1 {
+          match sync_void_batch(world, cfg, req.batch_id, req.operator_name) {
+            Ok(_) => ()
+            Err(ve) => {
+              return Err(SyncError::ServerError(
+                "第 \{part_idx}/\{total_chunks} 分片冲突且回滚前序分片失败（父批次 \{req.batch_id} 可能残留已锁定分片，请在历史记录中手动核对/作废）：\{ve.to_string()}"
+              ))
+            }
+          }
+        }
+        // Adjust conflict row numbers back to global 1-based table row index
+        let shifted : Array[ConflictInfo] = Array::with_capacity(cs.length())
+        for k in 0..cs.length() {
+          let c = cs[k]
+          shifted.push(ConflictInfo::{ ..c, row: start + c.row })
+        }
+        return Err(SyncError::Conflict(shifted))
+      }
+      Err(SyncError::ClientRejected(msg)) => {
+        // Deterministic client rejection (400/413/422): compensate earlier committed chunks; NEVER on NetworkUncertain/5xx!
+        if part_idx > 1 {
+          match sync_void_batch(world, cfg, req.batch_id, req.operator_name) {
+            Ok(_) => ()
+            Err(ve) => {
+              return Err(SyncError::ServerError(
+                "第 \{part_idx}/\{total_chunks} 分片被拒绝（\{msg}）且回滚前序分片失败（父批次 \{req.batch_id} 可能残留已锁定分片）：\{ve.to_string()}"
+              ))
+            }
+          }
+        }
+        return Err(SyncError::ClientRejected(msg))
+      }
+      Err(e) => return Err(e)
+    }
+    start = end
+    on_progress(start, total)
+  }
+  Ok(RemoteCommitResponse::{
+    ok: true,
+    batch_id: req.batch_id,
+    inserted: total_inserted,
+    idempotent: all_idempotent,
+    error: "",
+    conflicts: [],
+  })
 }
 
 pub fn sync_preview_sequence(
@@ -338,10 +487,25 @@ fn Ledger::apply_remote_page(
         }
       }
 
+      let upd_count = match db.prepare(
+        "UPDATE label_batches SET row_count = (SELECT COUNT(*) FROM label_items WHERE label_items.batch_id = label_batches.batch_id) WHERE batch_id = ?1"
+      ) {
+        Ok(s) => s
+        Err(e) => {
+          let _ = ins_item.finalize()
+          let _ = void_items.finalize()
+          let _ = upsert_batch.finalize()
+          return Err(e.to_string())
+        }
+      }
+
       for i in 0..batches.length() {
         let b = batches[i]
-        let bid = b.batch_id.trim()
-        if !model::is_safe_batch_id(bid) {
+        let raw_bid = b.batch_id.trim()
+        let parent_bid = b.parent_batch_id.trim()
+        let bid = if parent_bid.length() > 0 { parent_bid } else { raw_bid }
+        if !model::is_safe_batch_id(raw_bid) || !model::is_safe_batch_id(bid) {
+          let _ = upd_count.finalize()
           let _ = ins_item.finalize()
           let _ = void_items.finalize()
           let _ = upsert_batch.finalize()
@@ -381,6 +545,7 @@ fn Ledger::apply_remote_page(
         match upsert_batch.step() {
           Ok(_) => ()
           Err(e) => {
+            let _ = upd_count.finalize()
             let _ = ins_item.finalize()
             let _ = void_items.finalize()
             let _ = upsert_batch.finalize()
@@ -395,6 +560,7 @@ fn Ledger::apply_remote_page(
           match void_items.step() {
             Ok(_) => ()
             Err(e) => {
+              let _ = upd_count.finalize()
               let _ = ins_item.finalize()
               let _ = void_items.finalize()
               let _ = upsert_batch.finalize()
@@ -436,6 +602,7 @@ fn Ledger::apply_remote_page(
           match ins_item.step() {
             Ok(_) => ()
             Err(e) => {
+              let _ = upd_count.finalize()
               let _ = ins_item.finalize()
               let _ = void_items.finalize()
               let _ = upsert_batch.finalize()
@@ -443,9 +610,15 @@ fn Ledger::apply_remote_page(
             }
           }
         }
+
+        let _ = upd_count.reset()
+        let _ = upd_count.clear_bindings()
+        let _ = upd_count.bind_text(1, bid)
+        let _ = upd_count.step()
         applied_ref[0] += 1
       }
 
+      let _ = upd_count.finalize()
       let _ = ins_item.finalize()
       let _ = void_items.finalize()
       let _ = upsert_batch.finalize()

@@ -38,6 +38,7 @@ fn to_model_print(s : store::PrintSettings) -> model::PrintConfig {
     rotation_deg: s.rotation_deg,
     a4_draw_grid: s.a4_draw_grid,
     printer_name: s.printer_name,
+    roll_split_size: s.roll_split_size,
   }
 }
 
@@ -49,6 +50,7 @@ fn to_store_print(c : model::PrintConfig) -> store::PrintSettings {
     rotation_deg: c.rotation_deg,
     a4_draw_grid: c.a4_draw_grid,
     printer_name: c.printer_name,
+    roll_split_size: c.roll_split_size,
   }
 }
 
@@ -221,16 +223,83 @@ fn thermal_opts_for(kind : model::TemplateKind, cfg : model::PrintConfig) -> ren
   }
 }
 
-fn render_artifact(
+fn roll_part_path(base_path : String, part_idx : Int) -> String {
+  let suffix = if part_idx < 10 { "_roll0\{part_idx}" } else { "_roll\{part_idx}" }
+  if base_path.ends_with(".pdf") || base_path.ends_with(".PDF") {
+    let stem = base_path.slice(0, base_path.length() - 4)
+    let ext = base_path.slice(base_path.length() - 4, base_path.length())
+    "\{stem}\{suffix}\{ext}"
+  } else {
+    "\{base_path}\{suffix}.pdf"
+  }
+}
+
+fn cleanup_paths(world : World, paths : Array[String]) -> Unit {
+  for i in 0..paths.length() {
+    let _ = fs::remove_file(world, paths[i])
+  }
+}
+
+/// Stream-render export artifact(s) directly to `.tmp` file(s) with O(1) memory, multi-core speed,
+/// thermal roll splitting, cooperative cancellation, and progress callbacks.
+/// Returns list of `(tmp_path, final_path)` pairs ready for atomic rename after ledger commit.
+fn stream_render_to_tmp(
+  world : World,
   kind : model::TemplateKind,
   items : Array[render::LabelItem],
   format : model::ExportFormat,
+  target_path : String,
   print_cfg : model::PrintConfig,
   font_pack : render::FontPack,
-) -> Result[Bytes, String] {
+  cancel : render::CancelToken,
+  on_progress : (Int, Int) -> Unit,
+) -> Result[Array[(String, String)], String] {
+  let pairs : Array[(String, String)] = []
+  let created_tmps : Array[String] = []
   match format {
     ThermalPdf | ThermalPrint => {
-      render::build_thermal_pdf(items, thermal_opts_for(kind, print_cfg), font_pack)
+      let opts = thermal_opts_for(kind, print_cfg)
+      let split_n = print_cfg.roll_split_size
+      if split_n > 0 && items.length() > split_n {
+        let total = items.length()
+        let mut start = 0
+        let mut roll_idx = 0
+        while start < total {
+          roll_idx += 1
+          let end = {
+            let e = start + split_n
+            if e < total { e } else { total }
+          }
+          let slice : Array[render::LabelItem] = Array::with_capacity(end - start)
+          for i in start..end {
+            slice.push(items[i])
+          }
+          let final_p = roll_part_path(target_path, roll_idx)
+          let tmp_p = "\{final_p}.tmp"
+          created_tmps.push(tmp_p)
+          let base_done = start
+          match render::write_thermal_pdf_to_file(world, slice, opts, font_pack, tmp_p, cancel, fn(d, _t) {
+            on_progress(base_done + d, total)
+          }) {
+            Ok(_) => pairs.push((tmp_p, final_p))
+            Err(e) => {
+              cleanup_paths(world, created_tmps)
+              return Err(e)
+            }
+          }
+          start = end
+        }
+      } else {
+        let tmp_p = "\{target_path}.tmp"
+        created_tmps.push(tmp_p)
+        match render::write_thermal_pdf_to_file(world, items, opts, font_pack, tmp_p, cancel, on_progress) {
+          Ok(_) => pairs.push((tmp_p, target_path))
+          Err(e) => {
+            cleanup_paths(world, created_tmps)
+            return Err(e)
+          }
+        }
+      }
     }
     A4Pdf => {
       let opts = render::A4Options::{
@@ -238,10 +307,46 @@ fn render_artifact(
         offset_x_mm: print_cfg.offset_x_mm,
         offset_y_mm: print_cfg.offset_y_mm,
       }
-      render::build_a4_pdf(kind, items, opts, font_pack)
+      let tmp_p = "\{target_path}.tmp"
+      created_tmps.push(tmp_p)
+      match render::write_a4_pdf_to_file(world, kind, items, opts, font_pack, tmp_p, cancel, on_progress) {
+        Ok(_) => pairs.push((tmp_p, target_path))
+        Err(e) => {
+          cleanup_paths(world, created_tmps)
+          return Err(e)
+        }
+      }
     }
-    PngZip => render::build_png_zip(items, font_pack)
+    PngZip => {
+      let tmp_p = "\{target_path}.tmp"
+      created_tmps.push(tmp_p)
+      match render::write_png_zip_to_file(world, items, font_pack, tmp_p, cancel, on_progress) {
+        Ok(_) => pairs.push((tmp_p, target_path))
+        Err(e) => {
+          cleanup_paths(world, created_tmps)
+          return Err(e)
+        }
+      }
+    }
   }
+  Ok(pairs)
+}
+
+fn promote_tmp_files(world : World, pairs : Array[(String, String)]) -> Result[Array[String], String] {
+  let out : Array[String] = Array::with_capacity(pairs.length())
+  for i in 0..pairs.length() {
+    let (tmp_p, final_p) = pairs[i]
+    match fs::rename(world, tmp_p, final_p) {
+      Ok(_) => out.push(final_p)
+      Err(e) => {
+        for k in i..pairs.length() {
+          let _ = fs::remove_file(world, pairs[k].0)
+        }
+        return Err("保存输出文件失败(\{final_p}): \{e.to_string()}")
+      }
+    }
+  }
+  Ok(out)
 }
 
 fn pad2(v : Int64) -> String {
@@ -324,6 +429,27 @@ fn dispatch_os_print(world : World, pdf_path : String, printer_name : String) ->
   }
 }
 
+fn dispatch_os_print_rolls(world : World, pdf_paths : Array[String], printer_name : String) -> Result[String, String] {
+  if pdf_paths.length() == 0 {
+    return Err("没有可打印的热敏 PDF 文件")
+  }
+  if pdf_paths.length() == 1 {
+    return dispatch_os_print(world, pdf_paths[0], printer_name)
+  }
+  let printer = printer_name.trim()
+  if !os::is_windows() && printer.length() > 0 {
+    for i in 0..pdf_paths.length() {
+      match dispatch_os_print(world, pdf_paths[i], printer) {
+        Ok(_) => ()
+        Err(e) => return Err("第 \{i + 1}/\{pdf_paths.length()} 卷打印失败（前 \{i} 卷已发送）：\{e}")
+      }
+    }
+    return Ok("已按序发送全部 \{pdf_paths.length()} 卷至热敏打印机「\{printer}」打印")
+  }
+  let _ = dispatch_os_print(world, pdf_paths[0], printer)?
+  Ok("已生成 \{pdf_paths.length()} 卷热敏 PDF 并打开第 1 卷（其余卷均位于同目录 `_roll02..`，如需一键静默连打全部卷，请在设置中填写默认热敏打印机名）")
+}
+
 fn u64_to_hex16(v : UInt64) -> String {
   let hex = "0123456789abcdef"
   let sb = StringBuilder::with_capacity(16)
@@ -355,7 +481,20 @@ struct EngineState {
   mut font_pack : render::FontPack
   mut print_cfg : model::PrintConfig
   mut sync_cfg : model::SyncConfig
-  mut preview_seq : Int
+  mut preview_toggle : Bool
+  cancel : render::CancelToken
+  pending_cmds : Array[model::AppCmd]
+}
+
+fn EngineState::poll_cancel(self : EngineState, cmds : Channel[model::AppCmd]) -> Unit {
+  let mut keep = true
+  while keep {
+    match cmds.try_recv() {
+      Ok(Some(model::AppCmd::CancelExport)) => self.cancel.cancel()
+      Ok(Some(other)) => self.pending_cmds.push(other)
+      _ => { keep = false }
+    }
+  }
 }
 
 fn EngineState::ensure_ledger(self : EngineState) -> Result[store::Ledger, String] {
@@ -386,7 +525,7 @@ fn EngineState::refresh_history(
   }
 }
 
-fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Unit) -> Unit {
+fn handle_cmd(st : EngineState, cmds : Channel[model::AppCmd], cmd : model::AppCmd, emit : (model::AppEv) -> Unit) -> Unit {
   match cmd {
     model::AppCmd::Start => {
       let _ = fs::create_dir_all(st.world, st.opts.data_dir)
@@ -478,8 +617,10 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
           }
           match render::render_label_png(item, st.font_pack, width=pw, height=ph) {
             Ok(png_bytes) => {
-              st.preview_seq += 1
-              let prev_path = join_path(join_path(st.opts.data_dir, "previews"), "preview_\{st.preview_seq}.png")
+              // Alternate between 2 fixed preview files (forces UI image reload without leaking files on disk)
+              st.preview_toggle = !st.preview_toggle
+              let fname = if st.preview_toggle { "preview_a.png" } else { "preview_b.png" }
+              let prev_path = join_path(join_path(st.opts.data_dir, "previews"), fname)
               match fs::write_file(st.world, prev_path, png_bytes) {
                 Ok(_) => emit(model::AppEv::PreviewReady(prev_path, pill, ""))
                 Err(e) => emit(model::AppEv::PreviewReady("", pill, "写入预览缓存失败: \{e.to_string()}"))
@@ -546,16 +687,7 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
         }
       }
 
-      // 1. Render artifact FIRST so any render failure never pollutes the dedup ledger!
-      let artifact_bytes = match render_artifact(req.kind, items, req.format, st.print_cfg, st.font_pack) {
-        Ok(b) => b
-        Err(e) => {
-          emit(model::AppEv::Notice(true, e))
-          return
-        }
-      }
-
-      // 2. Commit batch atomically (cloud fail-closed first when sync is enabled, then local SQLite)
+      // 1. Allocate/validate batch_id & stream-render directly to `.tmp` file(s) FIRST (O(1) RAM, never pollutes ledger on render error/cancel!)
       let batch_id = if req.retry_batch_id.trim().length() > 0 {
         let candidate = req.retry_batch_id.trim()
         if !model::is_safe_batch_id(candidate) {
@@ -572,6 +704,51 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
           }
         }
       }
+
+      let safe_stem = model::sanitize_batch_id(batch_id, "batch")
+      let target_path = if req.format == model::ExportFormat::ThermalPrint {
+        join_path(join_path(st.opts.data_dir, "print_spool"), "\{safe_stem}_thermal.pdf")
+      } else {
+        req.save_path
+      }
+
+      st.cancel.reset()
+      emit(model::AppEv::ExportProgress(0, items.length(), "正在并行渲染..."))
+      let tmp_pairs = match stream_render_to_tmp(
+        st.world,
+        req.kind,
+        items,
+        req.format,
+        target_path,
+        st.print_cfg,
+        st.font_pack,
+        st.cancel,
+        fn(done, total) {
+          st.poll_cancel(cmds)
+          emit(model::AppEv::ExportProgress(done, total, "正在并行渲染 \{done} / \{total} 张..."))
+        },
+      ) {
+        Ok(p) => p
+        Err(e) => {
+          emit(model::AppEv::ExportProgress(0, 0, ""))
+          emit(model::AppEv::Notice(true, e))
+          return
+        }
+      }
+      let tmp_only : Array[String] = Array::with_capacity(tmp_pairs.length())
+      for i in 0..tmp_pairs.length() {
+        tmp_only.push(tmp_pairs[i].0)
+      }
+
+      st.poll_cancel(cmds)
+      if st.cancel.is_cancelled() {
+        cleanup_paths(st.world, tmp_only)
+        emit(model::AppEv::ExportProgress(0, 0, ""))
+        emit(model::AppEv::Notice(true, "导出已取消"))
+        return
+      }
+
+      // 2. Commit batch atomically (cloud fail-closed chunked first when sync is enabled, then local SQLite)
       let now_str = format_now_local(st.world)
       let commit_req = store::CommitRequest::{
         batch_id,
@@ -591,6 +768,8 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
       let ledger = match st.ensure_ledger() {
         Ok(l) => l
         Err(e) => {
+          cleanup_paths(st.world, tmp_only)
+          emit(model::AppEv::ExportProgress(0, 0, ""))
           emit(model::AppEv::Notice(true, e))
           return
         }
@@ -598,7 +777,10 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
 
       let mut local_mirror_warn = ""
       if st.sync_cfg.enabled {
-        match store::sync_commit_batch(st.world, to_store_sync(st.sync_cfg), commit_req) {
+        emit(model::AppEv::ExportProgress(0, items.length(), "正在云端防重占号..."))
+        match store::sync_commit_batch_chunked(st.world, to_store_sync(st.sync_cfg), commit_req, fn(done, total) {
+          emit(model::AppEv::ExportProgress(done, total, "正在云端防重占号 \{done} / \{total}..."))
+        }) {
           Ok(_) => {
             // Mirror committed batch locally (skip_conflicts=true since server already authorized it)
             let local_mirror = store::CommitRequest::{ ..commit_req, skip_conflicts: true, sync_state: "synced" }
@@ -610,10 +792,14 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
             }
           }
           Err(store::SyncError::Conflict(cs)) => {
+            cleanup_paths(st.world, tmp_only)
+            emit(model::AppEv::ExportProgress(0, 0, ""))
             emit(model::AppEv::ExportConflicts("云端检测到重复编码冲突，已中止导出", to_conflict_views(cs), ""))
             return
           }
           Err(e) => {
+            cleanup_paths(st.world, tmp_only)
+            emit(model::AppEv::ExportProgress(0, 0, ""))
             // Fail-closed: preserve batch_id so retrying is idempotent and never double-claims
             emit(model::AppEv::ExportConflicts(e.to_string(), ImmArray::from_array([]), batch_id))
             return
@@ -623,39 +809,40 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
         match ledger.commit_batch(commit_req) {
           Ok(out) if out.ok => ()
           Ok(out) => {
+            cleanup_paths(st.world, tmp_only)
+            emit(model::AppEv::ExportProgress(0, 0, ""))
             emit(model::AppEv::ExportConflicts("本地查重检测到重复编码冲突，请修改后重试", to_conflict_views(out.conflicts), ""))
             return
           }
           Err(e) => {
+            cleanup_paths(st.world, tmp_only)
+            emit(model::AppEv::ExportProgress(0, 0, ""))
             emit(model::AppEv::Notice(true, e))
             return
           }
         }
       }
 
-      // 3. Write file or send directly to thermal printer (batch is ALREADY committed -> refresh history even if write fails!)
-      let safe_stem = model::sanitize_batch_id(batch_id, "batch")
-      let out_path = if req.format == model::ExportFormat::ThermalPrint {
-        join_path(join_path(st.opts.data_dir, "print_spool"), "\{safe_stem}_thermal.pdf")
-      } else {
-        req.save_path
-      }
+      // 3. Atomically rename `.tmp` file(s) into final path(s) (batch is ALREADY committed -> refresh history first!)
       emit(model::AppEv::HistoryLoaded(st.refresh_history(None, "")))
-      match fs::write_file(st.world, out_path, artifact_bytes) {
-        Ok(_) => ()
+      emit(model::AppEv::ExportProgress(0, 0, ""))
+      let final_paths = match promote_tmp_files(st.world, tmp_pairs) {
+        Ok(ps) => ps
         Err(e) => {
-          emit(model::AppEv::Notice(true, "批次 \{batch_id} 已入库锁定，但写入文件失败（\{e.to_string()}）；请直接到「历史批次与补打」一键导出/补打，无需重复占号\{local_mirror_warn}"))
+          emit(model::AppEv::Notice(true, "批次 \{batch_id} 已入库锁定，但保存文件失败（\{e}）；请直接到「历史批次与补打」一键导出/补打，无需重复占号\{local_mirror_warn}"))
           return
         }
       }
+      let primary_out = final_paths[0]
+      let roll_note = if final_paths.length() > 1 { "（已自动按卷拆分为 \{final_paths.length()} 卷）" } else { "" }
 
       if req.format == model::ExportFormat::ThermalPrint {
-        match dispatch_os_print(st.world, out_path, st.print_cfg.printer_name) {
-          Ok(msg) => emit(model::AppEv::ExportDone("热敏打印已触发（批次 \{batch_id}）", "\{msg}\{local_mirror_warn}", out_path))
+        match dispatch_os_print_rolls(st.world, final_paths, st.print_cfg.printer_name) {
+          Ok(msg) => emit(model::AppEv::ExportDone("热敏打印已触发（批次 \{batch_id}\{roll_note}）", "\{msg}\{local_mirror_warn}", primary_out))
           Err(e) => emit(model::AppEv::Notice(true, "\{e}（批次 \{batch_id} 已入库，可前往历史批次补打）\{local_mirror_warn}"))
         }
       } else {
-        emit(model::AppEv::ExportDone("导出成功（批次 \{batch_id}，共 \{items.length()} 张）", "\{out_path}\{local_mirror_warn}", out_path))
+        emit(model::AppEv::ExportDone("导出成功（批次 \{batch_id}，共 \{items.length()} 张\{roll_note}）", "\{primary_out}\{local_mirror_warn}", primary_out))
       }
     }
 
@@ -706,27 +893,60 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
           }
         }
       }
-      let artifact_bytes = match render_artifact(kind, render_items, format, st.print_cfg, st.font_pack) {
-        Ok(b) => b
-        Err(e) => { emit(model::AppEv::Notice(true, e)); return }
-      }
       let safe_stem = model::sanitize_batch_id(batch_id, "reprint")
-      let out_path = if format == model::ExportFormat::ThermalPrint {
+      let target_path = if format == model::ExportFormat::ThermalPrint {
         join_path(join_path(st.opts.data_dir, "print_spool"), "reprint_\{safe_stem}.pdf")
       } else {
         save_path
       }
-      match fs::write_file(st.world, out_path, artifact_bytes) {
-        Ok(_) => ()
-        Err(e) => { emit(model::AppEv::Notice(true, "写入补打文件失败: \{e.to_string()}")); return }
+      st.cancel.reset()
+      emit(model::AppEv::ExportProgress(0, render_items.length(), "正在并行渲染补打文件..."))
+      let tmp_pairs = match stream_render_to_tmp(
+        st.world,
+        kind,
+        render_items,
+        format,
+        target_path,
+        st.print_cfg,
+        st.font_pack,
+        st.cancel,
+        fn(done, total) {
+          st.poll_cancel(cmds)
+          emit(model::AppEv::ExportProgress(done, total, "正在补打渲染 \{done} / \{total} 张..."))
+        },
+      ) {
+        Ok(p) => p
+        Err(e) => {
+          emit(model::AppEv::ExportProgress(0, 0, ""))
+          emit(model::AppEv::Notice(true, e))
+          return
+        }
       }
+      st.poll_cancel(cmds)
+      if st.cancel.is_cancelled() {
+        let tmp_only : Array[String] = Array::with_capacity(tmp_pairs.length())
+        for i in 0..tmp_pairs.length() {
+          tmp_only.push(tmp_pairs[i].0)
+        }
+        cleanup_paths(st.world, tmp_only)
+        emit(model::AppEv::ExportProgress(0, 0, ""))
+        emit(model::AppEv::Notice(true, "补打导出已取消"))
+        return
+      }
+      emit(model::AppEv::ExportProgress(0, 0, ""))
+      let final_paths = match promote_tmp_files(st.world, tmp_pairs) {
+        Ok(ps) => ps
+        Err(e) => { emit(model::AppEv::Notice(true, e)); return }
+      }
+      let out_path = final_paths[0]
+      let roll_note = if final_paths.length() > 1 { "（共 \{final_paths.length()} 卷）" } else { "" }
       if format == model::ExportFormat::ThermalPrint {
-        match dispatch_os_print(st.world, out_path, st.print_cfg.printer_name) {
-          Ok(msg) => emit(model::AppEv::ExportDone("历史批次补打已触发（\{batch_id}）", msg, out_path))
+        match dispatch_os_print_rolls(st.world, final_paths, st.print_cfg.printer_name) {
+          Ok(msg) => emit(model::AppEv::ExportDone("历史批次补打已触发（\{batch_id}\{roll_note}）", msg, out_path))
           Err(e) => emit(model::AppEv::Notice(true, e))
         }
       } else {
-        emit(model::AppEv::ExportDone("历史批次补打文件已导出（共 \{render_items.length()} 张，不重复占号）", out_path, out_path))
+        emit(model::AppEv::ExportDone("历史批次补打文件已导出（共 \{render_items.length()} 张\{roll_note}，不重复占号）", out_path, out_path))
       }
     }
 
@@ -839,6 +1059,10 @@ fn handle_cmd(st : EngineState, cmd : model::AppCmd, emit : (model::AppEv) -> Un
         Err(e) => emit(model::AppEv::Notice(true, e))
       }
     }
+
+    model::AppCmd::CancelExport => {
+      st.cancel.cancel()
+    }
   }
 }
 
@@ -850,13 +1074,33 @@ pub fn run(world : World, opts : Options, cmds : Channel[model::AppCmd], evs : C
     font_pack: render::FontPack::empty(),
     print_cfg: model::PrintConfig::default(),
     sync_cfg: model::SyncConfig::default(),
-    preview_seq: 0,
+    preview_toggle: false,
+    cancel: render::CancelToken::new(),
+    pending_cmds: [],
   }
   let emit = fn(ev : model::AppEv) -> Unit {
     let _ = evs.send(ev)
   }
-  while cmds.recv() is Some(cmd) {
-    handle_cmd(st, cmd, emit)
+  let mut running = true
+  while running {
+    let next_cmd = if st.pending_cmds.length() > 0 {
+      let c = st.pending_cmds[0]
+      let rest : Array[model::AppCmd] = []
+      for i in 1..st.pending_cmds.length() {
+        rest.push(st.pending_cmds[i])
+      }
+      st.pending_cmds.clear()
+      for i in 0..rest.length() {
+        st.pending_cmds.push(rest[i])
+      }
+      Some(c)
+    } else {
+      cmds.recv()
+    }
+    match next_cmd {
+      Some(cmd) => handle_cmd(st, cmds, cmd, emit)
+      None => { running = false }
+    }
   }
   match st.ledger {
     Some(l) => l.close()

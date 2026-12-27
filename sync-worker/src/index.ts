@@ -13,6 +13,9 @@ interface CommitItemInput {
 
 interface CommitRequestBody {
   batch_id: string;
+  parent_batch_id?: string;
+  chunk_index?: number;
+  chunk_total?: number;
   label_type: string;
   source_mode: string;
   operator_name: string;
@@ -253,6 +256,9 @@ async function handleCommit(request: Request, env: Env): Promise<Response> {
   }
   const body = parsed.data;
   const batchId = (body.batch_id ?? '').trim();
+  const parentBatchId = (body.parent_batch_id ?? '').trim();
+  const chunkIndex = Number.isInteger(body.chunk_index) ? Math.max(0, Number(body.chunk_index)) : 0;
+  const chunkTotal = Number.isInteger(body.chunk_total) ? Math.max(1, Math.min(200, Number(body.chunk_total))) : 1;
   const labelType = (body.label_type ?? '').trim().toLowerCase();
   const sourceMode = (body.source_mode ?? 'manual').trim().toLowerCase();
   const operatorName = (body.operator_name ?? '').trim();
@@ -266,6 +272,17 @@ async function handleCommit(request: Request, env: Env): Promise<Response> {
 
   if (!BATCH_ID_RE.test(batchId)) {
     return jsonResponse({ ok: false, batch_id: '', inserted: 0, idempotent: false, error: 'batch_id 必须为 1..64 位字母/数字/下划线/连字符', conflicts: [] }, 400);
+  }
+  if (parentBatchId) {
+    if (!BATCH_ID_RE.test(parentBatchId)) {
+      return jsonResponse({ ok: false, batch_id: batchId, inserted: 0, idempotent: false, error: 'parent_batch_id 无效', conflicts: [] }, 400);
+    }
+    if (chunkIndex < 1 || chunkIndex > chunkTotal || batchId !== `${parentBatchId}-p${chunkIndex}`) {
+      return jsonResponse(
+        { ok: false, batch_id: batchId, inserted: 0, idempotent: false, error: '分片 batch_id 必须匹配 <parent_batch_id>-p<chunk_index>', conflicts: [] },
+        400,
+      );
+    }
   }
   if (!VALID_LABEL_TYPES.has(labelType)) {
     return jsonResponse({ ok: false, batch_id: batchId, inserted: 0, idempotent: false, error: 'label_type 无效', conflicts: [] }, 400);
@@ -343,10 +360,13 @@ async function handleCommit(request: Request, env: Env): Promise<Response> {
   const insertVerb = skipConflicts ? 'INSERT OR IGNORE' : 'INSERT';
   const statements: D1PreparedStatement[] = [
     env.DB.prepare(
-      `INSERT INTO batches(batch_id, label_type, source_mode, operator_name, vendor_code, date_code, msd_level, rohs_level, row_count, payload_hash, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+      `INSERT INTO batches(batch_id, parent_batch_id, chunk_index, chunk_total, label_type, source_mode, operator_name, vendor_code, date_code, msd_level, rohs_level, row_count, payload_hash, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
     ).bind(
       batchId,
+      parentBatchId,
+      chunkIndex,
+      chunkTotal,
       labelType,
       sourceMode,
       operatorName,
@@ -461,7 +481,11 @@ async function handleSequencePreview(request: Request, env: Env): Promise<Respon
   const vendorCode = (body.vendor_code ?? '').trim();
   const dateCode = (body.date_code ?? '').trim();
   const seed = (body.seed_serial ?? '').trim();
-  const count = Math.max(1, Math.min(2000, Math.floor(Number(body.count) || 1)));
+  const rawCount = Math.floor(Number(body.count));
+  if (!Number.isFinite(rawCount) || rawCount < 1 || rawCount > 100000) {
+    return jsonResponse({ ok: false, next_number: 0, codes: [], error: 'count 必须在 1..100000 之间' }, 400);
+  }
+  const count = rawCount;
   const reset = Boolean(body.reset_to_new_chain);
   const tail = parseSerialTail(seed);
   if (!tail) {
@@ -528,7 +552,7 @@ async function handlePull(request: Request, env: Env): Promise<Response> {
     const slice = batchIds.slice(start, start + chunkSize);
     const placeholders = slice.map(() => '?').join(',');
     const bRes = await env.DB.prepare(
-      `SELECT batch_id, label_type, source_mode, operator_name, vendor_code, date_code, msd_level, rohs_level,
+      `SELECT batch_id, COALESCE(parent_batch_id, '') AS parent_batch_id, label_type, source_mode, operator_name, vendor_code, date_code, msd_level, rohs_level,
               status, created_at, COALESCE(voided_at, '') AS voided_at, COALESCE(voided_by, '') AS voided_by
        FROM batches WHERE batch_id IN (${placeholders})`,
     )
@@ -601,16 +625,18 @@ async function handleVoid(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ ok: false, voided: 0, error: 'batch_id 无效' }, 400);
   }
   const nowIso = new Date().toISOString();
-  // Insert sync_events ONLY if the batch is currently active (atomic inside D1 batch).
+  // Void either a single batch_id OR all active chunks of a parent_batch_id atomically inside D1 batch.
   const results = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO sync_events(batch_id, event_type, created_at)
-       SELECT batch_id, 'void', ? FROM batches WHERE batch_id = ? AND status = 'active'`,
-    ).bind(nowIso, batchId),
+       SELECT batch_id, 'void', ? FROM batches WHERE (batch_id = ? OR (parent_batch_id != '' AND parent_batch_id = ?)) AND status = 'active'`,
+    ).bind(nowIso, batchId, batchId),
     env.DB.prepare(
-      `UPDATE batches SET status = 'voided', voided_at = ?, voided_by = ? WHERE batch_id = ? AND status = 'active'`,
-    ).bind(nowIso, operatorName, batchId),
-    env.DB.prepare(`UPDATE items SET status = 'voided' WHERE batch_id = ? AND status = 'active'`).bind(batchId),
+      `UPDATE batches SET status = 'voided', voided_at = ?, voided_by = ? WHERE (batch_id = ? OR (parent_batch_id != '' AND parent_batch_id = ?)) AND status = 'active'`,
+    ).bind(nowIso, operatorName, batchId, batchId),
+    env.DB.prepare(
+      `UPDATE items SET status = 'voided' WHERE status = 'active' AND batch_id IN (SELECT batch_id FROM batches WHERE batch_id = ? OR (parent_batch_id != '' AND parent_batch_id = ?))`,
+    ).bind(batchId, batchId),
   ]);
   const voidedItems = results[2]?.meta?.changes ?? 0;
   return jsonResponse({ ok: true, voided: voidedItems, error: '' });

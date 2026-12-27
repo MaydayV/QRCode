@@ -303,6 +303,110 @@ test('red-team hardening: batch_id allowlist, strict idempotency hash, width rol
   assert.equal(rAfterVoid.status, 409);
 });
 
+test('chunked parent_batch_id commits 10,000 items across 10 chunks and voids atomically by parent_batch_id', async () => {
+  const env = makeEnv(createTestD1());
+  const parentId = 'box-super-10k';
+  for (let p = 1; p <= 10; p += 1) {
+    const items = [];
+    const base = (p - 1) * 1000;
+    for (let i = 0; i < 1000; i += 1) {
+      const n = base + i + 1;
+      items.push({
+        row_index: base + i,
+        full_code: `359111504${String(n).padStart(6, '0')}`,
+        payload_json: '{}',
+      });
+    }
+    const resp = await worker.fetch(
+      authedRequest('/api/v1/batches/commit', {
+        method: 'POST',
+        body: {
+          batch_id: `${parentId}-p${p}`,
+          parent_batch_id: parentId,
+          chunk_index: p,
+          chunk_total: 10,
+          label_type: 'box',
+          source_mode: 'rule',
+          operator_name: 'BatchUser',
+          vendor_code: '35911',
+          date_code: '1504',
+          msd_level: '0',
+          rohs_level: 'rohs',
+          created_at: '2026-12-27T06:00:00Z',
+          items,
+        },
+      }),
+      env,
+      {},
+    );
+    assert.equal(resp.status, 200);
+    const j = await resp.json();
+    assert.equal(j.inserted, 1000);
+  }
+
+  // Voiding by parent_batch_id atomically releases all 10,000 items across all 10 chunks!
+  const vResp = await worker.fetch(
+    authedRequest('/api/v1/batches/void', {
+      method: 'POST',
+      body: { batch_id: parentId, operator_name: 'Admin' },
+    }),
+    env,
+    {},
+  );
+  assert.equal(vResp.status, 200);
+  const vJson = await vResp.json();
+  assert.equal(vJson.voided, 10000);
+
+  // Mismatched chunk batch_id suffix with parent_batch_id must be rejected with 400
+  const badChunk = await worker.fetch(
+    authedRequest('/api/v1/batches/commit', {
+      method: 'POST',
+      body: {
+        batch_id: 'unrelated-id',
+        parent_batch_id: 'target-victim-parent',
+        chunk_index: 1,
+        chunk_total: 2,
+        label_type: 'box',
+        source_mode: 'rule',
+        operator_name: 'Attacker',
+        vendor_code: '35911',
+        date_code: '1504',
+        msd_level: '',
+        rohs_level: '',
+        created_at: '2026-12-27T06:00:00Z',
+        items: [{ row_index: 0, full_code: '359111504999901', payload_json: '{}' }],
+      },
+    }),
+    env,
+    {},
+  );
+  assert.equal(badChunk.status, 400);
+
+  // Sequence preview supports full 10,000-row batch without silent 2000 truncation, and rejects >100000
+  const seq10k = await worker.fetch(
+    authedRequest('/api/v1/sequence/preview', {
+      method: 'POST',
+      body: { label_type: 'box', vendor_code: '35911', date_code: '1504', seed_serial: '00001', count: 10000 },
+    }),
+    env,
+    {},
+  );
+  assert.equal(seq10k.status, 200);
+  const seq10kJson = await seq10k.json();
+  assert.equal(seq10kJson.codes.length, 10000);
+  assert.equal(seq10kJson.codes[9999], '35911150410000');
+
+  const seqTooBig = await worker.fetch(
+    authedRequest('/api/v1/sequence/preview', {
+      method: 'POST',
+      body: { label_type: 'box', vendor_code: '35911', date_code: '1504', seed_serial: '00001', count: 100001 },
+    }),
+    env,
+    {},
+  );
+  assert.equal(seqTooBig.status, 400);
+});
+
 test('rejects oversized body > 4 MiB with 413', async () => {
   const env = makeEnv(createTestD1());
   const req = new Request('https://sync.example.com/api/v1/batches/commit', {

@@ -222,11 +222,11 @@ pub fn parse_clipboard_paste(kind : model::TemplateKind, text : String) -> Resul
 // Pure-Pion OOXML (.xlsx / .xlsm) Parser (ZIP-bomb & OOM hardened)
 // ============================================================================
 
-let MAX_XLSX_FILE_BYTES : Int = 20 * 1024 * 1024
-let MAX_XLSX_XML_BYTES : Int = 32 * 1024 * 1024
+let MAX_XLSX_FILE_BYTES : Int = 32 * 1024 * 1024
+let MAX_XLSX_XML_BYTES : Int = 64 * 1024 * 1024
 let MAX_XLSX_COLS : Int = 32
-let MAX_XLSX_ROWS : Int = 10000
-let MAX_SHARED_STRINGS : Int = 100000
+let MAX_XLSX_ROWS : Int = 100000
+let MAX_SHARED_STRINGS : Int = 500000
 
 fn read_zip_entry_bounded(zr : zip::ZipReader, name : String, max_bytes : Int) -> Result[Bytes, String] {
   let idx = match zr.find_index(name) {

@@ -76,8 +76,11 @@ pub fn rohs_from_code(v : String) -> model::RohsLevel {
   }
 }
 
+pub let TABLE_PAGE_SIZE : Int = 50
+
 pub struct TableRow {
   pub id : Int
+  pub global_idx : Int
   pub cells : Array[ui::Field]
 }
 
@@ -89,7 +92,7 @@ pub struct App {
   pub alerts : desktop_ui::AlertDialogHost
   pub tab : signals::Signal[Tab]
 
-  // Workbench state
+  // Workbench state (virtualized: full data in `data_rows`, at most 50 mounted `ui::Field` rows in `rows`)
   pub template_idx : signals::Signal[Int]
   pub dup_check : signals::Signal[Bool]
   pub rule_mode : signals::Signal[Bool]
@@ -100,15 +103,19 @@ pub struct App {
   pub seed_field : ui::Field
   pub reset_chain : signals::Signal[Bool]
 
+  pub data_rows : signals::Signal[Array[Array[String]]]
+  pub page_index : signals::Signal[Int]
+  pub jump_row_field : ui::Field
   pub rows : signals::Signal[Array[TableRow]]
   pub selected_row_idx : signals::Signal[Int]
   pub next_row_id : signals::Ref[Int]
 
-  // Live preview
+  // Live preview & export progress
   pub preview_path : signals::Signal[String]
   pub preview_pill : signals::Signal[String]
   pub preview_err : signals::Signal[String]
   pub busy : signals::Signal[Bool]
+  pub export_progress_text : signals::Signal[String]
 
   // Conflicts / idempotent retry
   pub conflict_title : signals::Signal[String]
@@ -126,6 +133,7 @@ pub struct App {
   pub box_thermal_landscape : signals::Signal[Bool]
   pub a4_draw_grid : signals::Signal[Bool]
   pub rotation_code : signals::Signal[String]
+  pub roll_split_code : signals::Signal[String]
   pub offset_x_field : ui::Field
   pub offset_y_field : ui::Field
   pub printer_field : ui::Field
@@ -139,17 +147,26 @@ pub struct App {
   pub sync_status_text : signals::Signal[String]
 }
 
-fn make_row_fields(id : Int, values : Array[String], col_count : Int) -> TableRow {
+fn pad_row_data(values : Array[String], col_count : Int) -> Array[String] {
+  let out : Array[String] = Array::with_capacity(col_count)
+  for c in 0..col_count {
+    out.push(if c < values.length() { values[c] } else { "" })
+  }
+  out
+}
+
+fn make_row_fields(id : Int, global_idx : Int, values : Array[String], col_count : Int) -> TableRow {
   let cells : Array[ui::Field] = Array::with_capacity(col_count)
   for c in 0..col_count {
     let text = if c < values.length() { values[c] } else { "" }
     cells.push(ui::Field::new(text=text))
   }
-  TableRow::{ id, cells }
+  TableRow::{ id, global_idx, cells }
 }
 
 pub fn App::new(send : (model::AppCmd) -> Unit, dark_init : Bool) -> App {
-  let init_row = make_row_fields(1, kind_sample_row(model::TemplateKind::Box), 7)
+  let init_data = [pad_row_data(kind_sample_row(model::TemplateKind::Box), 7)]
+  let init_row = make_row_fields(1, 0, init_data[0], 7)
   App::{
     send,
     preset: signals::signal(app_look(dark_init)),
@@ -168,6 +185,9 @@ pub fn App::new(send : (model::AppCmd) -> Unit, dark_init : Bool) -> App {
     seed_field: ui::Field::new(text="00001"),
     reset_chain: signals::signal(false),
 
+    data_rows: signals::signal_by(init_data, same=always_new),
+    page_index: signals::signal(0),
+    jump_row_field: ui::Field::new(text=""),
     rows: signals::signal_by([init_row], same=always_new),
     selected_row_idx: signals::signal(0),
     next_row_id: signals::ref_new(2),
@@ -176,6 +196,7 @@ pub fn App::new(send : (model::AppCmd) -> Unit, dark_init : Bool) -> App {
     preview_pill: signals::signal(""),
     preview_err: signals::signal(""),
     busy: signals::signal(false),
+    export_progress_text: signals::signal(""),
 
     conflict_title: signals::signal(""),
     conflicts: signals::signal_by(ImmArray::from_array([]), same=always_new),
@@ -190,6 +211,7 @@ pub fn App::new(send : (model::AppCmd) -> Unit, dark_init : Bool) -> App {
     box_thermal_landscape: signals::signal(true),
     a4_draw_grid: signals::signal(true),
     rotation_code: signals::signal("0"),
+    roll_split_code: signals::signal("0"),
     offset_x_field: ui::Field::new(text="0"),
     offset_y_field: ui::Field::new(text="0"),
     printer_field: ui::Field::new(text=""),
@@ -225,6 +247,96 @@ pub fn App::clear_conflicts(self : App) -> Unit {
   self.retry_batch_id.set("")
 }
 
+pub fn App::total_pages(self : App) -> Int {
+  let n = self.data_rows.get().length()
+  if n <= 0 { 1 } else { (n + TABLE_PAGE_SIZE - 1) / TABLE_PAGE_SIZE }
+}
+
+pub fn App::total_pages_untracked(self : App) -> Int {
+  let n = self.data_rows.untracked().length()
+  if n <= 0 { 1 } else { (n + TABLE_PAGE_SIZE - 1) / TABLE_PAGE_SIZE }
+}
+
+/// Mount ONLY the active 50-row page into GPU `ui::Field` controls (keeps 10,000+ rows instant & O(1) RAM).
+pub fn App::rebuild_visible_page(self : App) -> Unit {
+  let data = self.data_rows.untracked()
+  let cols = kind_headers(self.active_kind_untracked()).length()
+  let pages = if data.length() <= 0 { 1 } else { (data.length() + TABLE_PAGE_SIZE - 1) / TABLE_PAGE_SIZE }
+  let mut pg = self.page_index.untracked()
+  if pg < 0 { pg = 0 }
+  if pg >= pages { pg = pages - 1 }
+  self.page_index.set(pg)
+
+  let start = pg * TABLE_PAGE_SIZE
+  let end = {
+    let e = start + TABLE_PAGE_SIZE
+    if e < data.length() { e } else { data.length() }
+  }
+  let vis : Array[TableRow] = Array::with_capacity(if end > start { end - start } else { 0 })
+  for g in start..end {
+    let id = self.next_row_id.v
+    self.next_row_id.v = id + 1
+    vis.push(make_row_fields(id, g, data[g], cols))
+  }
+  self.rows.set(vis)
+}
+
+/// Flush current visible `ui::Field` texts back into `data_rows` so programmatic/IME/clear edits never desync.
+pub fn App::flush_visible_page_to_data(self : App) -> Unit {
+  let data = self.data_rows.untracked()
+  let vis = self.rows.untracked()
+  for i in 0..vis.length() {
+    let r = vis[i]
+    if r.global_idx >= 0 && r.global_idx < data.length() {
+      let dst = data[r.global_idx]
+      let cols = if r.cells.length() < dst.length() { r.cells.length() } else { dst.length() }
+      for c in 0..cols {
+        dst[c] = r.cells[c].text()
+      }
+    }
+  }
+}
+
+pub fn App::go_to_page(self : App, target_page : Int) -> Unit {
+  self.flush_visible_page_to_data()
+  let pages = self.total_pages_untracked()
+  let clamped = if target_page < 0 { 0 } else if target_page >= pages { pages - 1 } else { target_page }
+  if clamped == self.page_index.untracked() {
+    return
+  }
+  self.page_index.set(clamped)
+  self.rebuild_visible_page()
+}
+
+pub fn App::jump_to_row_one_based(self : App, row_num : Int) -> Unit {
+  self.flush_visible_page_to_data()
+  let total = self.data_rows.untracked().length()
+  if total == 0 {
+    return
+  }
+  let g = if row_num <= 1 { 0 } else if row_num > total { total - 1 } else { row_num - 1 }
+  self.selected_row_idx.set(g)
+  self.page_index.set(g / TABLE_PAGE_SIZE)
+  self.rebuild_visible_page()
+  self.request_preview()
+}
+
+pub fn App::update_cell(self : App, global_idx : Int, col_idx : Int, value : String) -> Unit {
+  let data = self.data_rows.untracked()
+  if global_idx >= 0 && global_idx < data.length() {
+    let row = data[global_idx]
+    if col_idx >= 0 && col_idx < row.length() {
+      row[col_idx] = value
+    }
+  }
+  if self.retry_batch_id.untracked().length() > 0 {
+    self.retry_batch_id.set("")
+  }
+  if self.selected_row_idx.untracked() == global_idx {
+    self.request_preview()
+  }
+}
+
 pub fn App::switch_template(self : App, idx : Int) -> Unit {
   if idx == self.template_idx.untracked() {
     return
@@ -232,46 +344,45 @@ pub fn App::switch_template(self : App, idx : Int) -> Unit {
   self.template_idx.set(idx)
   let kind = kind_from_index(idx)
   let cols = kind_headers(kind).length()
-  let id = self.next_row_id.v
-  self.next_row_id.v = id + 1
-  let sample = make_row_fields(id, kind_sample_row(kind), cols)
-  self.rows.set([sample])
+  self.data_rows.set([pad_row_data(kind_sample_row(kind), cols)])
+  self.page_index.set(0)
   self.selected_row_idx.set(0)
+  self.rebuild_visible_page()
   self.clear_conflicts()
   self.request_preview()
 }
 
 pub fn App::add_empty_row(self : App) -> Unit {
+  self.flush_visible_page_to_data()
   let kind = self.active_kind_untracked()
   let cols = kind_headers(kind).length()
-  let cur = self.rows.untracked()
-  let next : Array[TableRow] = Array::with_capacity(cur.length() + 1)
-  for i in 0..cur.length() {
-    next.push(cur[i])
-  }
-  let id = self.next_row_id.v
-  self.next_row_id.v = id + 1
-  next.push(make_row_fields(id, [], cols))
-  self.rows.set(next)
-  self.selected_row_idx.set(next.length() - 1)
+  let cur = self.data_rows.untracked()
+  cur.push(pad_row_data([], cols))
+  let last_idx = cur.length() - 1
+  self.data_rows.set(cur)
+  self.selected_row_idx.set(last_idx)
+  self.page_index.set(last_idx / TABLE_PAGE_SIZE)
+  self.rebuild_visible_page()
   self.clear_conflicts()
 }
 
-pub fn App::delete_row(self : App, idx : Int) -> Unit {
-  let cur = self.rows.untracked()
-  if cur.length() <= 1 || idx < 0 || idx >= cur.length() {
+pub fn App::delete_row(self : App, global_idx : Int) -> Unit {
+  self.flush_visible_page_to_data()
+  let cur = self.data_rows.untracked()
+  if cur.length() <= 1 || global_idx < 0 || global_idx >= cur.length() {
     return
   }
-  let next : Array[TableRow] = Array::with_capacity(cur.length() - 1)
+  let next : Array[Array[String]] = Array::with_capacity(cur.length() - 1)
   for i in 0..cur.length() {
-    if i != idx {
+    if i != global_idx {
       next.push(cur[i])
     }
   }
-  self.rows.set(next)
+  self.data_rows.set(next)
   let sel = self.selected_row_idx.untracked()
   let new_sel = if sel >= next.length() { next.length() - 1 } else { sel }
   self.selected_row_idx.set(new_sel)
+  self.rebuild_visible_page()
   self.clear_conflicts()
   self.request_preview()
 }
@@ -279,10 +390,10 @@ pub fn App::delete_row(self : App, idx : Int) -> Unit {
 pub fn App::clear_table(self : App) -> Unit {
   let kind = self.active_kind_untracked()
   let cols = kind_headers(kind).length()
-  let id = self.next_row_id.v
-  self.next_row_id.v = id + 1
-  self.rows.set([make_row_fields(id, [], cols)])
+  self.data_rows.set([pad_row_data([], cols)])
+  self.page_index.set(0)
   self.selected_row_idx.set(0)
+  self.rebuild_visible_page()
   self.preview_path.set("")
   self.preview_pill.set("")
   self.preview_err.set("")
@@ -291,37 +402,36 @@ pub fn App::clear_table(self : App) -> Unit {
 
 pub fn App::load_table_rows(self : App, kind : model::TemplateKind, raw_rows : ImmArray[ImmArray[String]]) -> Unit {
   let cols = kind_headers(kind).length()
-  let out : Array[TableRow] = Array::with_capacity(raw_rows.length())
+  let out : Array[Array[String]] = Array::with_capacity(if raw_rows.length() > 0 { raw_rows.length() } else { 1 })
   for i in 0..raw_rows.length() {
     let r = raw_rows[i]
-    let arr : Array[String] = Array::with_capacity(r.length())
-    for c in 0..r.length() {
-      arr.push(r[c])
+    let arr : Array[String] = Array::with_capacity(cols)
+    for c in 0..cols {
+      arr.push(if c < r.length() { r[c] } else { "" })
     }
-    let id = self.next_row_id.v
-    self.next_row_id.v = id + 1
-    out.push(make_row_fields(id, arr, cols))
+    out.push(arr)
   }
   if out.length() == 0 {
-    let id = self.next_row_id.v
-    self.next_row_id.v = id + 1
-    out.push(make_row_fields(id, [], cols))
+    out.push(pad_row_data([], cols))
   }
   self.template_idx.set(kind_to_index(kind))
-  self.rows.set(out)
+  self.data_rows.set(out)
+  self.page_index.set(0)
   self.selected_row_idx.set(0)
+  self.rebuild_visible_page()
   self.clear_conflicts()
   self.request_preview()
 }
 
 pub fn App::collect_rows_imm(self : App) -> ImmArray[ImmArray[String]] {
-  let cur = self.rows.untracked()
+  self.flush_visible_page_to_data()
+  let cur = self.data_rows.untracked()
   let out : Array[ImmArray[String]] = Array::with_capacity(cur.length())
   for i in 0..cur.length() {
     let r = cur[i]
-    let vals : Array[String] = Array::with_capacity(r.cells.length())
-    for c in 0..r.cells.length() {
-      vals.push(r.cells[c].text().trim())
+    let vals : Array[String] = Array::with_capacity(r.length())
+    for c in 0..r.length() {
+      vals.push(r[c].trim())
     }
     out.push(ImmArray::from_array(vals))
   }
@@ -329,7 +439,8 @@ pub fn App::collect_rows_imm(self : App) -> ImmArray[ImmArray[String]] {
 }
 
 pub fn App::request_preview(self : App) -> Unit {
-  let cur = self.rows.untracked()
+  self.flush_visible_page_to_data()
+  let cur = self.data_rows.untracked()
   if cur.length() == 0 {
     return
   }
@@ -338,9 +449,9 @@ pub fn App::request_preview(self : App) -> Unit {
     if s < 0 { 0 } else if s >= cur.length() { cur.length() - 1 } else { s }
   }
   let row = cur[sel]
-  let vals : Array[String] = Array::with_capacity(row.cells.length())
-  for c in 0..row.cells.length() {
-    vals.push(row.cells[c].text().trim())
+  let vals : Array[String] = Array::with_capacity(row.length())
+  for c in 0..row.length() {
+    vals.push(row[c].trim())
   }
   let vd = self.vendor_field.text().trim()
   (self.send)(model::AppCmd::PreviewRow(self.active_kind_untracked(), ImmArray::from_array(vals), self.compliance_untracked(), vd))
@@ -373,6 +484,7 @@ pub fn App::save_print_settings(self : App) -> Unit {
   let ox = self.offset_x_field.text().trim().to_double().unwrap_or(0.0)
   let oy = self.offset_y_field.text().trim().to_double().unwrap_or(0.0)
   let rot = self.rotation_code.untracked().to_int().unwrap_or(0)
+  let roll_split = self.roll_split_code.untracked().to_int().unwrap_or(0)
   let cfg = model::PrintConfig::{
     box_thermal_landscape: self.box_thermal_landscape.untracked(),
     offset_x_mm: ox,
@@ -380,6 +492,7 @@ pub fn App::save_print_settings(self : App) -> Unit {
     rotation_deg: rot,
     a4_draw_grid: self.a4_draw_grid.untracked(),
     printer_name: self.printer_field.text().trim(),
+    roll_split_size: roll_split,
   }
   (self.send)(model::AppCmd::SavePrintConfig(cfg))
 }
@@ -400,6 +513,7 @@ pub fn App::apply(self : App, ev : model::AppEv) -> Unit {
       self.box_thermal_landscape.set(pcfg.box_thermal_landscape)
       self.a4_draw_grid.set(pcfg.a4_draw_grid)
       self.rotation_code.set(pcfg.rotation_deg.to_string())
+      self.roll_split_code.set(pcfg.roll_split_size.to_string())
       self.offset_x_field.set(pcfg.offset_x_mm.to_string())
       self.offset_y_field.set(pcfg.offset_y_mm.to_string())
       self.printer_field.set(pcfg.printer_name)
@@ -421,27 +535,40 @@ pub fn App::apply(self : App, ev : model::AppEv) -> Unit {
 
     model::AppEv::SequenceApplied(kind, codes, msg) => {
       if kind_to_index(kind) == self.template_idx.untracked() {
-        let cur = self.rows.untracked()
+        self.flush_visible_page_to_data()
+        let cur = self.data_rows.untracked()
         let cols = kind_headers(kind).length()
-        let next : Array[TableRow] = Array::with_capacity(codes.length())
+        let next_cap = if cur.length() > codes.length() { cur.length() } else { codes.length() }
+        let next : Array[Array[String]] = Array::with_capacity(next_cap)
         for i in 0..codes.length() {
           if i < cur.length() {
-            cur[i].cells[0].set(codes[i])
-            if kind_to_index(kind) == 1 && cur[i].cells.length() > 4 {
-              cur[i].cells[4].set(self.date_field.text().trim())
+            let row = cur[i]
+            if row.length() > 0 {
+              row[0] = codes[i]
             }
-            next.push(cur[i])
+            if kind_to_index(kind) == 1 && row.length() > 4 {
+              row[4] = self.date_field.text().trim()
+            }
+            next.push(row)
           } else {
-            let id = self.next_row_id.v
-            self.next_row_id.v = id + 1
-            let r = make_row_fields(id, [codes[i]], cols)
-            if kind_to_index(kind) == 1 && r.cells.length() > 4 {
-              r.cells[4].set(self.date_field.text().trim())
+            let r = pad_row_data([codes[i]], cols)
+            if kind_to_index(kind) == 1 && r.length() > 4 {
+              r[4] = self.date_field.text().trim()
             }
             next.push(r)
           }
         }
-        self.rows.set(next)
+        // Preserve any existing rows beyond codes.length() (never silently drop user data!)
+        for i in codes.length()..cur.length() {
+          next.push(cur[i])
+        }
+        self.data_rows.set(next)
+        let sel = self.selected_row_idx.untracked()
+        if sel >= next.length() {
+          self.selected_row_idx.set(if next.length() > 0 { next.length() - 1 } else { 0 })
+        }
+        self.clear_conflicts()
+        self.rebuild_visible_page()
         self.request_preview()
       }
       let _ = self.toasts.show(fn() { msg }, kind=desktop_ui::ToastKind::Success)
@@ -453,8 +580,13 @@ pub fn App::apply(self : App, ev : model::AppEv) -> Unit {
       self.preview_err.set(err)
     }
 
+    model::AppEv::ExportProgress(_done, _total, label) => {
+      self.export_progress_text.set(label)
+    }
+
     model::AppEv::ExportDone(title, detail, out_path) => {
       self.busy.set(false)
+      self.export_progress_text.set("")
       self.clear_conflicts()
       let action = if out_path.length() > 0 && hostapi::reveals_files() {
         Some(desktop_ui::NoticeAction::new(fn() { "在访达/文件夹中显示" }, fn() { let _ = hostapi::reveal_file(out_path) }))
@@ -473,6 +605,7 @@ pub fn App::apply(self : App, ev : model::AppEv) -> Unit {
 
     model::AppEv::ExportConflicts(title, list, retry_id) => {
       self.busy.set(false)
+      self.export_progress_text.set("")
       self.conflict_title.set(title)
       self.conflicts.set(list)
       self.retry_batch_id.set(retry_id)
@@ -494,6 +627,7 @@ pub fn App::apply(self : App, ev : model::AppEv) -> Unit {
 
     model::AppEv::Notice(is_err, msg) => {
       self.busy.set(false)
+      self.export_progress_text.set("")
       let kind = if is_err { desktop_ui::ToastKind::Danger } else { desktop_ui::ToastKind::Info }
       let _ = self.toasts.show(fn() { msg }, kind=kind)
     }

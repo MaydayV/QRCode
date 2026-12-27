@@ -34,6 +34,18 @@ fn rohs_options() -> Array[desktop_ui::SelectOption] {
 }
 
 #render_thread
+fn batch_paste_target_options(app : App) -> Array[desktop_ui::SelectOption] {
+  let headers = kind_headers(app.active_kind())
+  let opts : Array[desktop_ui::SelectOption] = [
+    desktop_ui::SelectOption::new("all", "整表粘贴（Excel 多列制表符 / CSV）"),
+  ]
+  for i in 0..headers.length() {
+    opts.push(desktop_ui::SelectOption::new("col:\{i}", "按列批量粘贴 → \{headers[i]}"))
+  }
+  opts
+}
+
+#render_thread
 pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
   parent.box(fn(root : view::View) -> Unit {
     root.fill()
@@ -138,12 +150,18 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
           }, at_once=true)
         }, at_once=true)
 
-        // Row 3: Data Table Toolbar (Excel Paste, Import File, Sample CSV, Add/Clear)
+        // Row 3: Data Table Toolbar (Batch Paste Panel, One-Click Clipboard, Import File, Fill Down, Sample CSV)
         card.box(fn(tb : view::View) -> Unit {
           tb.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(tb, desktop_tokens::sp_8))
           desktop_ui::Button(
             tb,
-            label=fn() { "从 Excel 粘贴" },
+            label=fn() { if app.batch_paste_open.get() { "收起批量粘贴" } else { "批量粘贴 (多行/单列)" } },
+            kind=desktop_ui::ButtonKind::Accent,
+            on_press=fn() { app.batch_paste_open.set(!app.batch_paste_open.untracked()) },
+          )
+          desktop_ui::Button(
+            tb,
+            label=fn() { "一键粘贴剪贴板" },
             kind=desktop_ui::ButtonKind::Secondary,
             on_press=fn() { ask_clipboard_paste(tb, app) },
           )
@@ -162,7 +180,13 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
           )
           desktop_ui::Button(
             tb,
-            label=fn() { "下载示例模板" },
+            label=fn() { "首行填充空白" },
+            kind=desktop_ui::ButtonKind::Outline,
+            on_press=fn() { app.fill_down_from_first_row() },
+          )
+          desktop_ui::Button(
+            tb,
+            label=fn() { "示例 CSV" },
             kind=desktop_ui::ButtonKind::Outline,
             on_press=fn() {
               let kind = app.active_kind_untracked()
@@ -172,9 +196,50 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
             },
           )
           desktop_ui::Button(tb, label=fn() { "+ 新增一行" }, kind=desktop_ui::ButtonKind::Outline, on_press=fn() { app.add_empty_row() })
-          desktop_ui::Button(tb, label=fn() { "清空表格" }, kind=desktop_ui::ButtonKind::Outline, on_press=fn() { app.clear_table() })
-          let _ = desktop_ui::Footnote(tb, text=fn() { "当前共 \{app.data_rows.get().length()} 行（虚拟分页：每页 50 行，点击行号预览）" }, tabular=true)
+          desktop_ui::Button(tb, label=fn() { "清空" }, kind=desktop_ui::ButtonKind::Outline, on_press=fn() { app.clear_table() })
+          let _ = desktop_ui::Footnote(tb, text=fn() { "共 \{app.data_rows.get().length()} 行 · 支持表格左右滚动" }, tabular=true)
         })
+
+        // Expandable Multi-Line Batch Paste Drawer (supports Excel multi-column TSV & single-column bulk paste)
+        card.show(fn() { app.batch_paste_open.get() }, fn(bp : view::View) -> Unit {
+          bp.gap(gap_of(bp, desktop_tokens::sp_8))
+          desktop_ui::Separator(bp)
+          bp.box(fn(bpr : view::View) -> Unit {
+            bpr.row(view::Live::Is(true)).wraps(view::Live::Is(Some(8.0))).lines_up(view::Live::Is(Some(view::Along::Middle))).gap(gap_of(bpr, desktop_tokens::sp_8))
+            desktop_ui::NativeSelect(
+              bpr,
+              label=fn() { "粘贴目标" },
+              options=fn() { batch_paste_target_options(app) },
+              value=fn() { Some(app.batch_paste_target.get()) },
+              on_change=fn(v) { app.batch_paste_target.set(v) },
+            )
+            desktop_ui::Button(
+              bpr,
+              label=fn() { "直接从剪贴板填入" },
+              size=desktop_ui::ButtonSize::S,
+              kind=desktop_ui::ButtonKind::Secondary,
+              on_press=fn() { ask_clipboard_paste(bpr, app) },
+            )
+            desktop_ui::Button(
+              bpr,
+              label=fn() { "确认填入下方文本" },
+              size=desktop_ui::ButtonSize::S,
+              kind=desktop_ui::ButtonKind::Accent,
+              on_press=fn() {
+                app.apply_batch_paste_text(app.batch_paste_field.text())
+                app.batch_paste_field.set("")
+              },
+            )
+            let _ = desktop_ui::Footnote(bpr, text=fn() { "可整块粘贴 Excel 多列，或选择某一列单独批量粘贴多行（不覆盖其他列）" })
+          })
+          let _ = desktop_ui::Textarea(
+            bp,
+            field=app.batch_paste_field,
+            placeholder=fn() { "在此处按 ⌘V / Ctrl+V 粘贴多行数据（每行一条，或直接从 Excel 复制多列）..." },
+            rows=4,
+            max_rows=8,
+          )
+        }, at_once=true)
 
         // Row 4: Virtualized Pagination Bar (shown when > 50 rows)
         card.show(fn() { app.data_rows.get().length() > TABLE_PAGE_SIZE }, fn(pg_bar : view::View) -> Unit {
@@ -244,98 +309,127 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
         })
       }, at_once=true)
 
-      // Interactive Spreadsheet Table Card
+      // Interactive Spreadsheet Table Card (Horizontal + Vertical scroll, semantic per-column widths)
       let _ = desktop_ui::Card(left, padded=true, children=fn(tcard : view::View) -> Unit {
-        tcard.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).gap(gap_of(tcard, desktop_tokens::sp_8))
-        let _ = desktop_ui::ScrollArea(tcard, axis=desktop_ui::ScrollAxis::ScrollY, children=fn(sc : view::View) -> Unit {
-          sc.gap(gap_of(sc, desktop_tokens::sp_6))
+        tcard.grow(view::Live::Is(1.0)).min_height(view::Live::Is(Some(0.0))).min_width(view::Live::Is(Some(0.0))).gap(gap_of(tcard, desktop_tokens::sp_8))
+        let _ = desktop_ui::ScrollArea(tcard, axis=desktop_ui::ScrollAxis::ScrollX, children=fn(hx : view::View) -> Unit {
+          hx.width(view::Live::By(fn() { Some(table_total_width(app.active_kind())) }))
+          .fills_across(view::Live::Is(true))
+          .min_height(view::Live::Is(Some(0.0)))
+          .gap(gap_of(hx, desktop_tokens::sp_6))
 
-          // Header row
-          sc.box(fn(hdr : view::View) -> Unit {
-            hdr.row(view::Live::Is(true)).gap(gap_of(hdr, desktop_tokens::sp_6)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+          // Header row (pinned above vertical scroll, scrolls horizontally in lockstep with rows)
+          hx.box(fn(hdr : view::View) -> Unit {
+            hdr.row(view::Live::Is(true)).gap(gap_of(hdr, desktop_tokens::sp_6)).lines_up(view::Live::Is(Some(view::Along::Middle))).shrink(view::Live::Is(0.0))
             hdr.box(fn(b : view::View) -> Unit {
-              b.width(view::Live::Is(Some(54.0)))
+              b.width(view::Live::Is(Some(48.0))).shrink(view::Live::Is(0.0))
               let _ = desktop_ui::Footnote(b, text=fn() { "#" }, weight=desktop_tokens::w_semibold)
             })
             hdr.each_of(
-              fn() { kind_headers(app.active_kind()) },
-              fn(col_h : view::View, label_text : String) -> Unit {
-                col_h.width(view::Live::Is(Some(132.0)))
+              fn() {
+                let t_idx = app.template_idx.get()
+                let n = kind_headers(kind_from_index(t_idx)).length()
+                let keys : Array[Int] = Array::with_capacity(n)
+                for i in 0..n {
+                  keys.push(t_idx * 32 + i)
+                }
+                keys
+              },
+              fn(col_h : view::View, key : Int) -> Unit {
+                let kind = kind_from_index(key / 32)
+                let col_i = key % 32
+                let hs = kind_headers(kind)
+                let ws = kind_col_widths(kind)
+                let label_text = if col_i < hs.length() { hs[col_i] } else { "" }
+                let col_w = if col_i < ws.length() { ws[col_i] } else { 132.0 }
+                col_h.width(view::Live::Is(Some(col_w))).shrink(view::Live::Is(0.0))
                 let _ = desktop_ui::Footnote(col_h, text=fn() { label_text }, weight=desktop_tokens::w_semibold)
               },
             )
+            let _ = hdr.box(fn(b : view::View) -> Unit {
+              b.width(view::Live::Is(Some(46.0))).shrink(view::Live::Is(0.0))
+              let _ = desktop_ui::Footnote(b, text=fn() { "操作" }, weight=desktop_tokens::w_semibold)
+            })
           })
-          desktop_ui::Separator(sc)
+          desktop_ui::Separator(hx)
 
-          // Dynamic table rows
-          sc.each_of(
-            fn() {
-              let cur = app.rows.get()
-              let keys : Array[Int] = Array::with_capacity(cur.length())
-              for i in 0..cur.length() {
-                keys.push(cur[i].id)
-              }
-              keys
-            },
-            fn(row_v : view::View, row_id : Int) -> Unit {
-              let cur = app.rows.untracked()
-              let mut found_idx = -1
-              for i in 0..cur.length() {
-                if cur[i].id == row_id {
-                  found_idx = i
-                  break
+          // Dynamic table rows (vertically scrollable)
+          let _ = desktop_ui::ScrollArea(hx, axis=desktop_ui::ScrollAxis::ScrollY, children=fn(sc : view::View) -> Unit {
+            sc.gap(gap_of(sc, desktop_tokens::sp_6))
+            sc.each_of(
+              fn() {
+                let cur = app.rows.get()
+                let keys : Array[Int] = Array::with_capacity(cur.length())
+                for i in 0..cur.length() {
+                  keys.push(cur[i].id)
                 }
-              }
-              if found_idx < 0 {
-                return
-              }
-              let row = cur[found_idx]
-              let g_idx = row.global_idx
-              row_v.row(view::Live::Is(true)).gap(gap_of(row_v, desktop_tokens::sp_6)).lines_up(view::Live::Is(Some(view::Along::Middle)))
-              row_v.box(fn(num_box : view::View) -> Unit {
-                num_box.width(view::Live::Is(Some(54.0)))
-                let _ = desktop_ui::Button(
-                  num_box,
-                  label=fn() { "\{g_idx + 1}" },
-                  size=desktop_ui::ButtonSize::S,
-                  kind=desktop_ui::ButtonKind::Outline,
-                  on_press=fn() {
-                    app.selected_row_idx.set(g_idx)
-                    app.request_preview()
-                  },
-                )
-              })
-              for c_idx in 0..row.cells.length() {
-                let field = row.cells[c_idx]
-                let col = c_idx
-                row_v.box(fn(cell_box : view::View) -> Unit {
-                  cell_box.width(view::Live::Is(Some(132.0)))
-                  let _ = desktop_ui::Input(
-                    cell_box,
-                    field=field,
-                    mono=true,
-                    on_change=fn(val_str) {
-                      app.update_cell(g_idx, col, val_str)
+                keys
+              },
+              fn(row_v : view::View, row_id : Int) -> Unit {
+                let cur = app.rows.untracked()
+                let mut found_idx = -1
+                for i in 0..cur.length() {
+                  if cur[i].id == row_id {
+                    found_idx = i
+                    break
+                  }
+                }
+                if found_idx < 0 {
+                  return
+                }
+                let row = cur[found_idx]
+                let g_idx = row.global_idx
+                let ws = kind_col_widths(app.active_kind_untracked())
+                row_v.row(view::Live::Is(true)).gap(gap_of(row_v, desktop_tokens::sp_6)).lines_up(view::Live::Is(Some(view::Along::Middle)))
+                row_v.box(fn(num_box : view::View) -> Unit {
+                  num_box.width(view::Live::Is(Some(48.0))).shrink(view::Live::Is(0.0))
+                  let _ = desktop_ui::Button(
+                    num_box,
+                    label=fn() { "\{g_idx + 1}" },
+                    size=desktop_ui::ButtonSize::S,
+                    kind=desktop_ui::ButtonKind::Outline,
+                    on_press=fn() {
+                      app.selected_row_idx.set(g_idx)
+                      app.request_preview()
                     },
                   )
                 })
-              }
-              let _ = desktop_ui::Button(
-                row_v,
-                label=fn() { "删" },
-                size=desktop_ui::ButtonSize::S,
-                kind=desktop_ui::ButtonKind::Outline,
-                on_press=fn() { app.delete_row(g_idx) },
-              )
-            },
-          )
+                for c_idx in 0..row.cells.length() {
+                  let field = row.cells[c_idx]
+                  let col = c_idx
+                  let col_w = if col < ws.length() { ws[col] } else { 132.0 }
+                  row_v.box(fn(cell_box : view::View) -> Unit {
+                    cell_box.width(view::Live::Is(Some(col_w))).shrink(view::Live::Is(0.0))
+                    let _ = desktop_ui::Input(
+                      cell_box,
+                      field=field,
+                      mono=true,
+                      on_change=fn(val_str) {
+                        app.update_cell(g_idx, col, val_str)
+                      },
+                    )
+                  })
+                }
+                let _ = row_v.box(fn(del_box : view::View) -> Unit {
+                  del_box.width(view::Live::Is(Some(46.0))).shrink(view::Live::Is(0.0))
+                  let _ = desktop_ui::Button(
+                    del_box,
+                    label=fn() { "删" },
+                    size=desktop_ui::ButtonSize::S,
+                    kind=desktop_ui::ButtonKind::Outline,
+                    on_press=fn() { app.delete_row(g_idx) },
+                  )
+                })
+              },
+            )
+          })
         })
       })
     })
 
     // Right Real-Time Preview & Print/Export Sidebar
     let _ = root.box(fn(right : view::View) -> Unit {
-      right.width(view::Live::Is(Some(348.0))).shrink(view::Live::Is(0.0)).gap(gap_of(right, desktop_tokens::sp_12))
+      right.width(view::Live::Is(Some(316.0))).shrink(view::Live::Is(0.0)).gap(gap_of(right, desktop_tokens::sp_12))
 
       desktop_ui::Card(right, padded=true, children=fn(pcard : view::View) -> Unit {
         pcard.gap(gap_of(pcard, desktop_tokens::sp_10))
@@ -350,7 +444,7 @@ pub fn WorkbenchPage(parent : view::View, app : App) -> view::View {
 
         // Preview image canvas
         pcard.box(fn(img_wrap : view::View) -> Unit {
-          let _ = img_wrap.width(view::Live::Is(Some(312.0))).height(view::Live::Is(Some(320.0))).ground(view::Live::Is(0xFFFFFFFFL))
+          let _ = img_wrap.width(view::Live::Is(Some(284.0))).height(view::Live::Is(Some(300.0))).ground(view::Live::Is(0xFFFFFFFFL))
           .image(view::Live::By(fn() {
             let p = app.preview_path.get()
             if p.length() > 0 { Some((p, "", 0)) } else { None }

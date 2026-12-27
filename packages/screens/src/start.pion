@@ -128,7 +128,7 @@ pub fn Window(root : view::View, app : App) -> view::View {
 }
 
 pub fn start(worker : ui::Worker[model::AppCmd, model::AppEv]) -> Unit {
-  hostapi::window_setup(1024.0, 680.0, 1340.0, 860.0)
+  hostapi::window_setup(1024.0, 680.0, 1440.0, 880.0)
   ui::run("物料箱标生成器", fn(root : view::View) {
     let app = App::new(fn(cmd) { let _ = worker.send(cmd) }, ui::system_dark())
     worker.bind(fn(ev : model::AppEv) { app.apply(ev) })

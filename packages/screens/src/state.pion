@@ -33,6 +33,24 @@ pub fn kind_headers(kind : model::TemplateKind) -> Array[String] {
   }
 }
 
+pub fn kind_col_widths(kind : model::TemplateKind) -> Array[Double] {
+  match kind {
+    Box => [168.0, 136.0, 76.0, 174.0, 100.0, 56.0, 224.0]
+    P2 => [164.0, 136.0, 72.0, 170.0, 66.0, 104.0, 108.0, 56.0, 108.0]
+    Mini => [180.0, 100.0, 240.0]
+  }
+}
+
+pub fn table_total_width(kind : model::TemplateKind) -> Double {
+  let ws = kind_col_widths(kind)
+  // Row index button (48) + Delete button (46) + gaps (8px per gap) + right breathing room
+  let mut total = 48.0 + 46.0 + 24.0
+  for i in 0..ws.length() {
+    total += ws[i] + 6.0
+  }
+  total
+}
+
 pub fn kind_sample_row(kind : model::TemplateKind) -> Array[String] {
   match kind {
     Box => ["359111432000001", "271061220106", "10000", "RC0402FR-0722RL", "YAGEO", "TW", "厚膜电阻 0402 22Ω ±1%"]
@@ -109,6 +127,11 @@ pub struct App {
   pub rows : signals::Signal[Array[TableRow]]
   pub selected_row_idx : signals::Signal[Int]
   pub next_row_id : signals::Ref[Int]
+
+  // Batch paste drawer (supports both multi-column Excel TSV and single-column bulk paste)
+  pub batch_paste_open : signals::Signal[Bool]
+  pub batch_paste_target : signals::Signal[String]
+  pub batch_paste_field : ui::Field
 
   // Live preview & export progress
   pub preview_path : signals::Signal[String]
@@ -191,6 +214,10 @@ pub fn App::new(send : (model::AppCmd) -> Unit, dark_init : Bool) -> App {
     rows: signals::signal_by([init_row], same=always_new),
     selected_row_idx: signals::signal(0),
     next_row_id: signals::ref_new(2),
+
+    batch_paste_open: signals::signal(false),
+    batch_paste_target: signals::signal("all"),
+    batch_paste_field: ui::Field::new(text=""),
 
     preview_path: signals::signal(""),
     preview_pill: signals::signal(""),
@@ -322,6 +349,14 @@ pub fn App::jump_to_row_one_based(self : App, row_num : Int) -> Unit {
 }
 
 pub fn App::update_cell(self : App, global_idx : Int, col_idx : Int, value : String) -> Unit {
+  if value.contains("\t") {
+    (self.send)(model::AppCmd::PasteClipboard(self.active_kind_untracked(), value))
+    return
+  }
+  if value.contains("\n") || value.contains("\r") {
+    self.apply_column_paste_from(global_idx, col_idx, value)
+    return
+  }
   let data = self.data_rows.untracked()
   if global_idx >= 0 && global_idx < data.length() {
     let row = data[global_idx]
@@ -337,11 +372,137 @@ pub fn App::update_cell(self : App, global_idx : Int, col_idx : Int, value : Str
   }
 }
 
+fn split_nonempty_lines(raw : String) -> Array[String] {
+  let cleaned = raw.replace("\u{FEFF}", "").replace("\r\n", "\n").replace("\r", "\n")
+  let parts = cleaned.split("\n")
+  let out : Array[String] = []
+  for i in 0..parts.length() {
+    let line = parts[i].trim()
+    if line.length() > 0 {
+      out.push(line)
+    }
+  }
+  out
+}
+
+fn ascii_eq_ignore_case(a : String, b : String) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..a.length() {
+    let ca = a.code_unit_at(i)
+    let cb = b.code_unit_at(i)
+    let la = if ca >= 65 && ca <= 90 { ca + 32 } else { ca }
+    let lb = if cb >= 65 && cb <= 90 { cb + 32 } else { cb }
+    if la != lb {
+      return false
+    }
+  }
+  true
+}
+
+/// Bulk-paste newline-separated values into a single column starting at `start_row`,
+/// auto-expanding rows while preserving all other columns' existing values.
+pub fn App::apply_column_paste_from(self : App, start_row : Int, col_idx : Int, raw_text : String) -> Unit {
+  let lines = split_nonempty_lines(raw_text)
+  if lines.length() == 0 {
+    self.toasts.show(fn() { "粘贴内容为空" }, kind=desktop_ui::ToastKind::Warning)
+    return
+  }
+  self.flush_visible_page_to_data()
+  let kind = self.active_kind_untracked()
+  let headers = kind_headers(kind)
+  let cols = headers.length()
+  if col_idx < 0 || col_idx >= cols {
+    return
+  }
+  // Auto-skip header line if line 0 matches this column's title
+  let mut src_start = 0
+  if lines.length() > 1 && ascii_eq_ignore_case(lines[0], headers[col_idx]) {
+    src_start = 1
+  }
+  let base_row = if start_row < 0 { 0 } else { start_row }
+  let count = lines.length() - src_start
+  let cur = self.data_rows.untracked()
+  let needed = base_row + count
+  while cur.length() < needed {
+    cur.push(pad_row_data([], cols))
+  }
+  for i in 0..count {
+    let mut cell = lines[src_start + i]
+    if cell.contains("\t") {
+      let cols_split = cell.split("\t")
+      if cols_split.length() > 0 {
+        cell = cols_split[0].trim()
+      }
+    }
+    cur[base_row + i][col_idx] = cell
+  }
+  self.data_rows.set(cur)
+  self.clear_conflicts()
+  self.rebuild_visible_page()
+  self.request_preview()
+  let col_name = headers[col_idx]
+  let _ = self.toasts.show(fn() { "已批量填入「\{col_name}」列（共 \{count} 行）" }, kind=desktop_ui::ToastKind::Success)
+}
+
+/// Apply multi-line batch paste from the batch paste panel (whole table or single target column).
+pub fn App::apply_batch_paste_text(self : App, raw_text : String) -> Unit {
+  let trimmed = raw_text.trim()
+  if trimmed.length() == 0 {
+    self.toasts.show(fn() { "请先在批量粘贴框中粘贴 Excel 多列或单列多行数据" }, kind=desktop_ui::ToastKind::Warning)
+    return
+  }
+  let target = self.batch_paste_target.untracked()
+  if target == "all" {
+    (self.send)(model::AppCmd::PasteClipboard(self.active_kind_untracked(), raw_text))
+    self.batch_paste_open.set(false)
+    return
+  }
+  if target.starts_with("col:") {
+    match target.slice(4, target.length()).to_int() {
+      Some(c) => {
+        self.apply_column_paste_from(0, c, raw_text)
+        self.batch_paste_open.set(false)
+      }
+      None => ()
+    }
+  }
+}
+
+/// Copy non-empty common fields from row 1 into empty cells of rows 2..N (skips col 0 unique ID for BOX/P2).
+pub fn App::fill_down_from_first_row(self : App) -> Unit {
+  self.flush_visible_page_to_data()
+  let cur = self.data_rows.untracked()
+  if cur.length() <= 1 {
+    self.toasts.show(fn() { "当前仅 1 行，无需向下填充" }, kind=desktop_ui::ToastKind::Info)
+    return
+  }
+  let start_col = if self.template_idx.untracked() == 2 { 0 } else { 1 }
+  let first = cur[0]
+  let mut filled = 0
+  for r in 1..cur.length() {
+    let row = cur[r]
+    let limit = if first.length() < row.length() { first.length() } else { row.length() }
+    for c in start_col..limit {
+      if row[c].trim().length() == 0 && first[c].trim().length() > 0 {
+        row[c] = first[c]
+        filled += 1
+      }
+    }
+  }
+  self.data_rows.set(cur)
+  self.rebuild_visible_page()
+  self.request_preview()
+  let _ = self.toasts.show(fn() { "已按第 1 行向下补齐 \{filled} 个空白单元格" }, kind=desktop_ui::ToastKind::Success)
+}
+
 pub fn App::switch_template(self : App, idx : Int) -> Unit {
   if idx == self.template_idx.untracked() {
     return
   }
   self.template_idx.set(idx)
+  self.batch_paste_target.set("all")
   let kind = kind_from_index(idx)
   let cols = kind_headers(kind).length()
   self.data_rows.set([pad_row_data(kind_sample_row(kind), cols)])
@@ -673,7 +834,12 @@ fn poll_clipboard_paste(
   match cr.got() {
     Some(got) => {
       if got.text.trim().length() > 0 {
-        (app.send)(model::AppCmd::PasteClipboard(app.active_kind_untracked(), got.text))
+        let target = app.batch_paste_target.untracked()
+        if target.starts_with("col:") {
+          app.apply_batch_paste_text(got.text)
+        } else {
+          (app.send)(model::AppCmd::PasteClipboard(app.active_kind_untracked(), got.text))
+        }
       } else {
         let _ = app.toasts.show(fn() { "剪贴板中没有可粘贴的表格文本" }, kind=desktop_ui::ToastKind::Warning)
       }

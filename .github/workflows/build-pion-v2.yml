@@ -79,3 +79,32 @@ jobs:
           name: BoxLabelGenerator-windows-x64
           path: dist.noindex/*.zip
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - sync-worker-test
+      - build-macos
+      - build-windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          ls -lh release-artifacts/
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-artifacts/* --clobber
+          else
+            gh release create "$TAG_NAME" release-artifacts/* \
+              --title "物料箱标生成器 $TAG_NAME (Pion + Invar 原生桌面版)" \
+              --notes "Pion + Invar 跨平台原生桌面客户端（macOS ARM64 DMG + Windows x64 便携包），支持 10,000 张级并行流式导出、热敏按卷打印、50 行虚拟分页表格与 Cloudflare Workers + D1 轻量多人防重同步。"
+          fi

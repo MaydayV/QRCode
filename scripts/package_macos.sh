@@ -9,7 +9,7 @@ APP_NAME="物料箱标生成器"
 EXE_NAME="BoxLabelGenerator"
 OUT_DIR="$ROOT/dist.noindex"
 APP_PATH="$OUT_DIR/$APP_NAME.app"
-DMG_PATH="$OUT_DIR/$APP_NAME-mac-arm64.dmg"
+DMG_PATH="$OUT_DIR/BoxLabelGenerator-macos-arm64.dmg"
 
 mkdir -p "$OUT_DIR"
 pionc build --release -o "$OUT_DIR/$EXE_NAME" .
